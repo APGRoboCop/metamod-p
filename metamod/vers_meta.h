@@ -39,20 +39,31 @@
 #define VERS_META_H
 
 #ifndef OPT_TYPE
-#define OPT_TYPE	"default"
+	#define OPT_TYPE	"default"
 #endif /* not OPT_TYPE */
 
-//#define VDATE 			"2024/03/18"
-#define VPATCH_COPYRIGHT_YEAR   "2026"
+
+#ifndef VDATE
+#define VDATE 			"yyyy/mm/dd"
+#endif
+#ifndef VPATCH_COPYRIGHT_YEAR
+#define VPATCH_COPYRIGHT_YEAR   "yyyy"
+#endif
 #define VMETA_VERSION		"1.21"
 
-#define VPATCH_NAME		"Metamod-P-APG (MM-P-APG)"
-#define VPATCH_IVERSION		45
-#define VPATCH_VERSION		"-APG"
-#define VPATCH_AUTHOR		"Jussi Kivilinna & RoboCop"
-#define VPATCH_WEBSITE		"https://apg-clan.org/"
+#define VPATCH_NAME		"Metamod-P (mm-p)"
+#ifndef VPATCH_IVERSION
+#define VPATCH_IVERSION		0
+#endif
+#ifndef VPATCH_VERSION
+#define VPATCH_VERSION		"0"
+#endif
+#define VPATCH_AUTHOR		"Jussi Kivilinna"
+#define VPATCH_WEBSITE		"https://github.com/Bots-United/metamod-p"
 
 #define VVERSION		VMETA_VERSION "p" VPATCH_VERSION
 #define RC_VERS_DWORD		1,21,0,VPATCH_IVERSION	// Version Windows DLL Resources in res_meta.rc
+
+
 
 #endif /* VERS_META_H */

@@ -38,14 +38,12 @@ endif
 # CONFIGURATION
 #############################################################################
 
-# TARGET amd64: targets hlds_amd64 / cs_amd64.so deployments.
-# Some servers still run the 64-bit GoldSrc engine branch shipped by Valve
-# around 2006-2007, and some plugin authors maintain AMD64 compatibility.
-ifeq "$(TARGET)" "amd64"
-	TARGETTYPE = amd64
-else
+# TARGET amd64 disabled since Valve has dropped support for x86-64 server
+#ifeq "$(TARGET)" "amd64"
+#	TARGETTYPE = amd64
+#else
 	TARGETTYPE = i386
-endif
+#endif
 
 # set paths for your environment
 ifeq "$(OS)" "linux"
@@ -54,18 +52,14 @@ ifeq "$(OS)" "linux"
 	TST_DIR=$(HOME)/tmp
 else	## windows
 	INST_DIR=/hlserver/tfc/dlls
-	TEST_DIR=/hlserver/tfc/dlls
+	TEST_DIR=/hlserver/test/tfc/dlls
 endif
 
 DLLS_DIR=../dlls
 SDKSRC=../hlsdk
 METADIR=../metamod
 
-COMPILE_TZ=GMT
-## Developer overrides
-ifeq "$(USER)" "jussi"
-	COMPILE_TZ=EET
-endif
+COMPILE_TZ=UTC
 
 
 #############################################################################
@@ -105,34 +99,45 @@ OBJDIR_WIN_DBG=debug.win32
 #############################################################################
 
 ifeq "$(OS)" "linux"
-	GCCMAJ = $(shell $(CC) -dumpversion | sed -e 's/\.[0-9][0-9]*//' -e 's/\.[0-9][0-9]*//')
-	GCCMIN = $(shell $(CC) -dumpversion | sed -e 's/[0-9]\.//;s/\.[0-9]//' -e 's/\.[0-9][0-9]*//')
+	GCCVER = $(shell $(CC) -dumpversion)
 else
-	GCCMAJ = $(shell $(CC_WIN) -dumpversion | sed -e 's/\.[0-9][0-9]*//' -e 's/\.[0-9][0-9]*//')
-	GCCMIN = $(shell $(CC_WIN) -dumpversion | sed -e 's/[0-9]\.//;s/\.[0-9]//' -e 's/\.[0-9][0-9]*//')
+	GCCVER = $(shell $(CC_WIN) -dumpversion)
 endif
 
-GCCMAJ_GT_4 = $(shell if [ $(GCCMAJ) -gt 4 ]; then echo 1; else echo 0; fi)
-
-ifeq "$(OS)" "linux"
-    GCCMAJ_GE_12 = $(shell if [ $(GCCMAJ) -ge 12 ] 2>/dev/null; then echo 1; else echo 0; fi)
-    ifeq "$(GCCMAJ_GE_12)" "1"
-        CFLAGS_GCC12 = -Wno-dangling-pointer -Wno-stringop-overflow
-    endif
+GCCMAJ = $(shell echo $(GCCVER) | sed 's/[^0-9].*//')
+GCCMIN = $(shell echo $(GCCVER) | sed -n 's/^[0-9]*\.\([0-9]*\).*/\1/p')
+ifeq "$(GCCMIN)" ""
+	GCCMIN = 0
 endif
+
+GCCMAJ_GT_4 = $(shell [ $(GCCMAJ) -gt 4 ] && echo 1 || echo 0)
 
 ifeq "$(HOST)" "cygwin"
 	ifeq "$(TARGETTYPE)" "amd64"
-		CC=gcc-linux-x86_64
+		CC?=gcc-linux-x86_64
 	else
-		CC=gcc-linux
+		CC?=gcc-linux
 	endif
 else
 	ifeq "$(TARGETTYPE)" "amd64"
-		CC=gcc -m64
+		CC?=gcc -m64
 	else
-		CC=gcc -m32
+		CC?=gcc -m32
 	endif
+endif
+
+MCPU=-mcpu
+
+ifeq "$(GCCMAJ)" "3"
+	ifeq "$(GCCMIN)" "4"
+		MCPU=-mtune
+	endif
+endif
+ifeq "$(GCCMAJ)" "4"
+	MCPU=-mtune
+endif
+ifeq "$(GCCMAJ_GT_4)" "1"
+	MCPU=-mtune
 endif
 
 ifeq "$(OS)" "linux"
@@ -141,73 +146,22 @@ else
 	CC_DEP=$(CC_WIN)
 endif
 
-# Note! About gcc optimization levels.
-#  There is four optimization levels:
-#	-Og	No optimizations.
-#	-O1	Optimize for smaller size.
-#	-O2	Optimize for speed without increasing size (alot).
-#	-O3	Optimize for speed, can result much greater filesize.
-#  Levels higher -O3 (-O6 for example) is threaded as -O3.
-#  See differences at "http://gcc.gnu.org/" (look for link to 'gcc manual').
+# Compiler (incl. optimization) flags for C++ plugin code
+CCOPT = $(CCO) $(CC_ARCH) -fno-exceptions -fno-rtti
 
-# original safe optimization, from valve Makefile
-#CCOPT = -O2 -ffast-math -funroll-loops \
-#	-fomit-frame-pointer -fexpensive-optimizations -malign-loops=2 \
-#	-malign-jumps=2 -malign-functions=2
+CCO = -O2 -fomit-frame-pointer
+CCO += -flto=auto -fvisibility=hidden
+CCO += -fno-strict-aliasing -fno-strict-overflow
 
-# safe optimization, adapted from adminmod Makefile
-#CCOPT = -m486 -O6 -ffast-math -funroll-loops \
-# -fexpensive-optimizations -malign-loops=2  -malign-jumps=2 \
-# -malign-functions=2 -Wall
-
-# full optimization, adapted from adminmod Makefile
-# "WONT WORK WITH omit-frame-pointer"?
-# - disable (unneeded) C++ exceptions and rtti code to save some space ?
-
-CCOPT = $(CCO) $(CCOPT_ARCH) -fno-exceptions -fno-rtti
-
-# optimization level; overridden for certain problematic files
-# -msse, -msse2, -mfpmath=sse are x86-only: on x86_64 SSE2 is mandatory in
-# the ABI so these flags are implicit defaults, and GCC 12+ specifically warns
-# about -mfpmath=sse being redundant on x86_64.
-ifeq "$(TARGETTYPE)" "i386"
-# Stack alignment flags for GoldSrc i386 compatibility.
-# HLDS/engine was built with MSVC 6/7 — only 4-byte (2^2) stack alignment.
-# -mincoming-stack-boundary=2: assume caller only provides 4-byte alignment.
-# -mpreferred-stack-boundary=2: maintain 4-byte alignment on outgoing calls,
-#  eliminating wasteful 'and $-16,%esp' prologue padding.
-# -mstackrealign: re-align stack at entry of any function using aligned SSE,
-#  preventing alignment faults even when caller violated the contract. [APG]RoboCop[CL]
-CCO = -O2 -msse -msse2 -mfpmath=sse -mincoming-stack-boundary=2 -mpreferred-stack-boundary=2 -mstackrealign -pipe -flto=auto -fvisibility=hidden -fvisibility-inlines-hidden
-else
-CCO = -O2 -pipe -flto=auto -fvisibility=hidden -fvisibility-inlines-hidden
-endif
-CCO += -ffunction-sections -fdata-sections -fno-strict-aliasing
-CCO += -fno-aggressive-loop-optimizations -fstack-protector-strong -D_FORTIFY_SOURCE=2
-CCO += -fstack-clash-protection -fcf-protection
-
-# architecture tuning by target type
+# architecture by target type (applies to all build modes)
 ifeq "$(TARGETTYPE)" "amd64"
-	CCOPT_ARCH = -march=x86-64 -mtune=generic
+	CC_ARCH =
 else
-	CCOPT_ARCH = -march=i686 -mtune=generic
+	CC_ARCH = -march=i686 $(MCPU)=generic -msse2
 endif
 
-# debugging
-# Note: -fsanitize=address/undefined/leak are intentionally omitted.
-# Metamod-P is a shared library loaded by HLDS, which is not itself
-# instrumented with ASan/UBSan.  Mixing an instrumented .so into an
-# uninstrumented host binary causes a crash on load.  Use -g3/-ggdb3
-# and -Og for debug symbols and step-through debugging only. [APG]RoboCop[CL]
-ifeq "$(TARGETTYPE)" "i386"
-# See CCO comment above for stack alignment rationale.
-# -Og: optimise for debugging experience rather than disabling all opts (-O0).
-# Preserves source-line correspondence and variable liveness for GDB while
-# keeping the plugin fast enough to test on a live server. [APG]RoboCop[CL]
-CCDEBUG = -ggdb3 -g3 -Og -mincoming-stack-boundary=2 -mpreferred-stack-boundary=2 -mstackrealign
-else
-CCDEBUG = -ggdb3 -g3 -Og
-endif
+# debugging; halt on warnings
+CCDEBUG+= -ggdb3
 
 
 #############################################################################
@@ -218,29 +172,42 @@ SRCDIR=.
 INCLUDEDIRS+=-I$(SRCDIR) -I$(METADIR) -I$(SDKSRC)/engine -I$(SDKSRC)/common -I$(SDKSRC)/pm_shared -I$(SDKSRC)/dlls -I$(SDKSRC)
 FILES_ALL = *.cpp *.h [A-Z]* *.rc
 
-CFLAGS = -Wall -Wno-unknown-pragmas -Wno-attributes -Wno-write-strings $(CFLAGS_GCC12)
-CFLAGS += -Wextra -Wshadow -Wnon-virtual-dtor -Wcast-align#-Wold-style-cast
-CFLAGS += -Wunused -Woverloaded-virtual -Wpedantic -Wconversion -Wsign-conversion
-CFLAGS += -Wnull-dereference -Wdouble-promotion -Wformat=2 -Wformat-security
+CFLAGS=-Wall -Wno-unknown-pragmas -Wno-attributes -Wno-write-strings -Wno-class-memaccess
 
-CFLAGS += -std=c++17
+CFLAGS+=-std=gnu++98 -Wno-c++11-compat
+
+# Override version from command line: make META_VERSION=99 META_DATE=2026/05/16
+ifdef META_VERSION
+META_DEFS += -DVPATCH_IVERSION=$(META_VERSION) -DVPATCH_VERSION="\"$(META_VERSION)\""
+META_DEFS_RES += '-DVPATCH_IVERSION=$(META_VERSION)' '-DVPATCH_VERSION="\"$(META_VERSION)\""'
+else
+META_GIT_VERSION := 0git$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+META_DEFS += -DVPATCH_VERSION="\"$(META_GIT_VERSION)\""
+META_DEFS_RES += '-DVPATCH_VERSION="\"$(META_GIT_VERSION)\""'
+endif
+ifdef META_DATE
+META_COPYRIGHT_YEAR := $(firstword $(subst /, ,$(META_DATE)))
+META_DEFS += -DVDATE="\"$(META_DATE)\"" -DVPATCH_COPYRIGHT_YEAR="\"$(META_COPYRIGHT_YEAR)\""
+META_DEFS_RES += '-DVDATE="\"$(META_DATE)\""' '-DVPATCH_COPYRIGHT_YEAR="\"$(META_COPYRIGHT_YEAR)\""'
+endif
+CFLAGS += $(META_DEFS)
 
 #CFLAGS += -DTEST
 
 ifeq "$(OPT)" "opt-fast"
-	ODEF = -DOPT_TYPE="\"optimized+meta_debug-disabled\"" -DNDEBUG
+	ODEF = -DOPT_TYPE="\"optimized+meta_debug-disabled\""
 	CFLAGS := $(CCOPT) $(CFLAGS) $(ODEF) -D__BUILD_FAST_METAMOD__
 	OBJDIR_LINUX = $(OBJDIR_LINUX_OPT)
 	OBJDIR_WIN = $(OBJDIR_WIN_OPT)
 else	#other
 ifeq "$(OPT)" "opt"
-	ODEF = -DOPT_TYPE="\"optimized\"" -DNDEBUG
+	ODEF = -DOPT_TYPE="\"optimized\""
 	CFLAGS := $(CCOPT) $(CFLAGS) $(ODEF)
 	OBJDIR_LINUX = $(OBJDIR_LINUX_OPT)
 	OBJDIR_WIN = $(OBJDIR_WIN_OPT)
 else	# debug
 	ODEF = -DOPT_TYPE="\"debugging\""
-	CFLAGS := $(CCDEBUG) $(CFLAGS) $(ODEF)
+	CFLAGS := $(CCDEBUG) $(CC_ARCH) $(CFLAGS) $(ODEF)
 	OBJDIR_LINUX = $(OBJDIR_LINUX_DBG)
 	OBJDIR_WIN = $(OBJDIR_WIN_DBG)
 	DLLS_DIR := $(DLLS_DIR)/debug
@@ -281,9 +248,8 @@ $(STLOBJ): CFLAGS += -Wno-error
 
 # linux .so compile commands
 DO_CC_LINUX=$(CC) $(CFLAGS) -fPIC $(INCLUDEDIRS) -o $@ -c $< $(FILTER)
-LINK_LINUX=$(CC) $(CFLAGS) -shared -ldl -lm -static-libgcc -static-libstdc++ -flto=auto -s \
-	-Wl,--gc-sections -Wl,--as-needed -Wl,-z,relro,-z,now -Wl,-z,noexecstack -Wl,--strip-all \
-	$(EXTRA_LINK) $(OBJ_LINUX) -o $@
+LINK_LINUX=$(CC) $(CFLAGS) -shared -ldl -lm -static-libgcc $(EXTRA_LINK) $(OBJ_LINUX) -Wl,-T,$(METADIR)/hotdata.ld -o $@
+
 # sort by date
 #SRCFILES := $(shell ls -t $(SRCFILES))
 
@@ -305,11 +271,8 @@ TARGET_LINUX = $(OBJDIR_LINUX)/$(LIBFILE_LINUX)
 
 # windows .dll compile commands
 DO_CC_WIN=$(CC_WIN) $(CFLAGS) $(INCLUDEDIRS) -o $@ -c $<
-DO_RES_WIN=$(RES_WIN) '$(ODEF)' --include-dir . --include-dir ../metamod -i $< -O coff -o $@
-#LINK_WIN=$(LD_WINDLL) -k -mwindows --add-stdcall-alias --def metamod.def -o $@ $(OBJ_WIN)
-#LINK_WIN=$(LD_WINDLL) -A -k -mwindows --export-all-symbols -o $@ $(OBJ_WIN)
-#LINK_WIN=$(LD_WINDLL) -mwindows --add-stdcall-alias $(OBJ_WIN) $(RES_OBJ_WIN) -lstdc++ -s -o $@
-LINK_WIN=$(CC_WIN) $(CFLAGS) -mdll -Xlinker --add-stdcall-alias $(EXTRA_LINK) $(OBJ_WIN) $(RES_OBJ_WIN) -s -o $@
+DO_RES_WIN=$(RES_WIN) '$(ODEF)' $(META_DEFS_RES) --include-dir . --include-dir ../metamod -i $< -O coff -o $@
+LINK_WIN=$(CC_WIN) $(CFLAGS) -mdll -Xlinker --add-stdcall-alias -static-libgcc $(EXTRA_LINK) $(OBJ_WIN) $(RES_OBJ_WIN) -s -o $@
 
 # windows object files
 OBJ_WIN := $(SRCFILES:%.cpp=$(OBJDIR_WIN)/%.o)
@@ -357,11 +320,12 @@ opt:
 	$(MAKE) default OPT=opt
 
 linux: do_dll_linux
-win32: do_dll_win32
+win32:
+	$(MAKE) do_dll_win32 OS=windows
 
-linux_opt: 
+linux_opt:
 	$(MAKE) linux OPT=opt
-win32_opt: 
+win32_opt:
 	$(MAKE) win32 OPT=opt
 
 $(TARGET_LINUX): msgs/debug msgs/warning msgs/log msgs/error $(OBJDIR_LINUX) $(OBJ_LINUX)

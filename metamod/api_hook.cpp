@@ -1,5 +1,3 @@
-// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: http://www.viva64.com
 /*
  * Copyright (c) 2004-2006 Jussi Kivilinna
  *
@@ -31,402 +29,430 @@
  *
  */
 
-#include <cstddef>			// offsetof
+#include <stddef.h>			// offsetof
 #include <extdll.h>
 
 #include "ret_type.h"
 #include "types_meta.h"
 #include "api_info.h"
 #include "api_hook.h"
+#include "mlist.h"
 #include "mplugin.h"
 #include "metamod.h"
 #include "osdep.h"			//unlikely
 
- // getting pointer with table index is faster than with if-else
-constexpr size_t API_TABLE_COUNT = 3;
-
-static const void** api_tables[API_TABLE_COUNT] = {
-	(const void**)&Engine.funcs,
-	(const void**)&GameDLL.funcs.dllapi_table,
-	(const void**)&GameDLL.funcs.newapi_table
-};
-static const void** api_info_tables[API_TABLE_COUNT] = {
-	(const void**)&engine_info,
-	(const void**)&dllapi_info,
-	(const void**)&newapi_info
+// getting pointer with table index is faster than with if-else
+static HOT_RODATA const void * const * const api_tables[3] = {
+	(const void * const *)&Engine_funcs,
+	(const void * const *)&GameDLL_funcs.dllapi_table,
+	(const void * const *)&GameDLL_funcs.newapi_table
 };
 
-// Safety check for metamod-bot-plugin bugfix.
-//  engine_api->pfnRunPlayerMove calls dllapi-functions before it returns.
-//  This causes problems with bots running as metamod plugins, because
-//  metamod assumed that PublicMetaGlobals is free to be used.
-//  With call_count we can fix this by backuping up PublicMetaGlobals if
-//  it's already being used.
-static unsigned int call_count = 0;
+static HOT_RODATA const void * const * const api_info_tables[3] = {
+	(const void * const *)&engine_info, //-V580
+	(const void * const *)&dllapi_info, //-V580
+	(const void * const *)&newapi_info //-V580
+};
+
+static inline void copy_meta_globals(meta_globals_t *dst, const meta_globals_t *src) {
+#if defined(__GNUC__) && defined(__SSE2__)
+	typedef char assert_meta_globals_size[sizeof(meta_globals_t) == 20 ? 1 : -1] ATTRIBUTE(unused);
+	__asm__ (
+		"movdqu %[s0], %%xmm0\n\t"
+		"movd   %[s1], %%xmm1\n\t"
+		"movdqu %%xmm0, %[d0]\n\t"
+		"movd   %%xmm1, %[d1]"
+		: [d0] "=m" (*(char (*)[16])dst),
+		  [d1] "=m" (*((int *)dst + 4))
+		: [s0] "m" (*(const char (*)[16])src),
+		  [s1] "m" (*((const int *)src + 4))
+		: "xmm0", "xmm1"
+	);
+#else
+	*dst = *src;
+#endif
+}
+
+static NOINLINE const char * api_owner_name(enum_api_t api) {
+	return (api == e_api_engine) ? "engine" : GameDLL.file;
+}
 
 // get function pointer from api table by function pointer offset
-inline void* DLLINTERNAL get_api_function(const void* api_table, const unsigned int func_offset) {
-	return*(void**)((unsigned long)api_table + func_offset);
+inline void * DLLINTERNAL get_api_function(const void * api_table, unsigned int func_offset) {
+	return(*(void**)((unsigned long)api_table + func_offset));
 }
 
 // get data pointer from api_info table by function offset
-inline const api_info_t* DLLINTERNAL get_api_info(const enum_api_t api, const unsigned int api_info_offset) {
-	return(const api_info_t*)((unsigned long)api_info_tables[api] + api_info_offset);
+inline const api_info_t * DLLINTERNAL get_api_info(enum_api_t api, unsigned int api_info_offset) {
+	return((const api_info_t *)((unsigned long)api_info_tables[api] + api_info_offset));
 }
 
+// META_DEBUG that can be compile-time eliminated via template parameter
+#ifndef __BUILD_FAST_METAMOD__
+  #define MAYBE_META_DEBUG(do_debug, level, args) \
+	do { if(do_debug) { META_DEBUG(level, args); } } while(0)
+#else
+  #define MAYBE_META_DEBUG(do_debug, level, args) do { break; } while(0)
+#endif
+
+HOT_DATA static DLLHIDDEN int reentry_index = -1;
+
 // simplified 'void' version of main hook function
-void DLLINTERNAL main_hook_function_void(const unsigned int api_info_offset, const enum_api_t api, const unsigned int func_offset, const void* packed_args) {
-	int i;
-	MPlugin* iplug;
-	const void* api_table;
-	meta_globals_t backup_meta_globals[1]{};
+template <bool do_debug>
+static inline HOT_FUNC void DLLINTERNAL main_hook_function_void_t(unsigned int api_info_offset,
+								  enum_api_t api, unsigned int func_offset,
+								  const void * packed_args) {
+	api_info_t api_info;
+	const api_plugin_list_t *list;
+	int i, count;
+	MPlugin * const *plugs;
+	META_RES status;
+	meta_globals_t saved_meta_globals;
+	mBOOL rebuild_happened = mFALSE;
 
 	//passing offset from api wrapper function makes code faster/smaller
-	const api_info_t* api_info = get_api_info(api, api_info_offset);
-
-	//Fix bug with metamod-bot-plugins.
-	if (unlikely(call_count++ > 0)) {
-		//Backup PublicMetaGlobals.
-		backup_meta_globals[0] = PublicMetaGlobals;
-	}
+	api_info = *get_api_info(api, api_info_offset);
 
 	//Setup
-#ifndef __BUILD_FAST_METAMOD__
-	const int loglevel = api_info->loglevel;
-#endif
-	META_RES mres;
-	META_RES status = MRES_UNSET;
-	void* pfn_routine;
+	status=MRES_UNSET;
+	if (likely(++reentry_index == 0)) {
+		hook_list_tables_updated = mFALSE;
+	} else {
+		// Save meta globals for re-entrant API calls (e.g. pfnRunPlayerMove
+		// calling dllapi functions before returning).
+		copy_meta_globals(&saved_meta_globals, &PublicMetaGlobals);
+	}
 
 	//Pre plugin functions
-	META_RES prev_mres = MRES_UNSET;
-	for (i = 0; likely(i < Plugins->endlist); i++) {
-		iplug = &Plugins->plist[i];
-
-		if (unlikely(iplug->status != PL_RUNNING))
+	PublicMetaGlobals.prev_mres=MRES_UNSET;
+	rebuild_happened = hook_list_tables_updated;
+	hook_list_tables_updated = mFALSE;
+	list = Plugins->get_hook_list(api);
+	count = list->count;
+	plugs = list->plugs;
+	for(i=0; likely(i < count); i++) {
+		MPlugin *plug = plugs[i];
+		void *pfn_routine=get_api_function(plug->get_api_table(api), func_offset);
+		if(likely(!pfn_routine))
 			continue;
 
-		api_table = iplug->get_api_table(api);
-		if (likely(!api_table)) {
-			//plugin doesn't provide this api table
-			continue;
-		}
-
-		pfn_routine = get_api_function(api_table, func_offset);
-		if (likely(!pfn_routine)) {
-			//plugin doesn't provide this function
-			continue;
-		}
+		MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("Calling %s:%s()", plug->file, api_info.name));
 
 		// initialize PublicMetaGlobals
 		PublicMetaGlobals.mres = MRES_UNSET;
-		PublicMetaGlobals.prev_mres = prev_mres;
 		PublicMetaGlobals.status = status;
 
 		// call plugin
-		META_DEBUG(loglevel, ("Calling %s:%s()", iplug->file, api_info->name));
-		api_info->api_caller(pfn_routine, packed_args);
+		api_info.api_caller(pfn_routine, packed_args);
 		API_UNPAUSE_TSC_TRACKING();
 
+		if(unlikely(hook_list_tables_updated)) {
+			hook_list_tables_updated = mFALSE;
+			rebuild_happened = mTRUE;
+			i = Plugins->find_plugin_after_rebuild(api, mFALSE, plug, count, plugs);
+		}
+
 		// plugin's result code
-		mres = PublicMetaGlobals.mres;
-		if (unlikely(mres > status))
+		META_RES mres=PublicMetaGlobals.mres;
+		if(unlikely(mres > status))
 			status = mres;
 
 		// save this for successive plugins to see
-		prev_mres = mres;
+		PublicMetaGlobals.prev_mres = mres;
 
-		if (unlikely(mres == MRES_UNSET))
-			META_WARNING("Plugin didn't set meta_result: %s:%s()", iplug->file, api_info->name);
+		if(unlikely(mres==MRES_UNSET))
+			META_WARNING("Plugin didn't set meta_result: %s:%s()", plug->file, api_info.name);
 	}
-
-	call_count--; //TODO: Possible cause of CS 1.6 and CZ crashes? [APG]RoboCop[CL]
 
 	//Api call
-	if (likely(status != MRES_SUPERCEDE)) {
+	if(likely(status!=MRES_SUPERCEDE)) {
 		//get api table
-		api_table = *api_tables[api];
+		const void *api_table = *api_tables[api];
 
-		if (likely(api_table)) {
-			pfn_routine = get_api_function(api_table, func_offset);
-			if (likely(pfn_routine)) {
-				META_DEBUG(loglevel, ("Calling %s:%s()", (api == e_api_engine) ? "engine" : GameDLL.file, api_info->name));
-				api_info->api_caller(pfn_routine, packed_args);
+		if(likely(api_table)) {
+			void *pfn_routine = get_api_function(api_table, func_offset);
+			if(likely(pfn_routine)) {
+				MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("Calling %s:%s()", api_owner_name(api), api_info.name));
+				api_info.api_caller(pfn_routine, packed_args);
 				API_UNPAUSE_TSC_TRACKING();
-			}
-			else {
+			} else {
 				// don't complain for NULL routines in NEW_DLL_FUNCTIONS
-				if (unlikely(api != e_api_newapi))
-					META_WARNING("Couldn't find api call: %s:%s", (api == e_api_engine) ? "engine" : GameDLL.file, api_info->name);
-				status = MRES_UNSET;
+				if(unlikely(api != e_api_newapi))
+					META_WARNING("Couldn't find api call: %s:%s", api_owner_name(api), api_info.name);
+				status=MRES_UNSET;
 			}
-		}
-		else {
+		} else {
 			// don't complain for NULL NEW_DLL_FUNCTIONS-table
-			if (unlikely(api != e_api_newapi))
-				META_DEBUG(loglevel, ("No api table defined for api call: %s:%s", (api == e_api_engine) ? "engine" : GameDLL.file, api_info->name));
-			status = MRES_UNSET;
+			if(unlikely(api != e_api_newapi))
+				MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("No api table defined for api call: %s:%s", api_owner_name(api), api_info.name));
+			status=MRES_UNSET;
 		}
-	}
-	else
-		META_DEBUG(loglevel, ("Skipped (supercede) %s:%s()", (api == e_api_engine) ? "engine" : GameDLL.file, api_info->name));
-
-	call_count++; //TODO: Possible cause of CS 1.6 and CZ crashes? [APG]RoboCop[CL]
+	} else
+		MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("Skipped (supercede) %s:%s()", api_owner_name(api), api_info.name));
 
 	//Post plugin functions
-	prev_mres = MRES_UNSET;
-	for (i = 0; likely(i < Plugins->endlist); i++) {
-		iplug = &Plugins->plist[i];
-
-		if (unlikely(iplug->status != PL_RUNNING))
+	PublicMetaGlobals.prev_mres=MRES_UNSET;
+	rebuild_happened = (mBOOL)(rebuild_happened | hook_list_tables_updated);
+	hook_list_tables_updated = mFALSE;
+	list = Plugins->get_hook_post_list(api);
+	count = list->count;
+	plugs = list->plugs;
+	for(i=0; likely(i < count); i++) {
+		MPlugin *plug = plugs[i];
+		void *pfn_routine=get_api_function(plug->get_api_post_table(api), func_offset);
+		if(likely(!pfn_routine))
 			continue;
 
-		api_table = iplug->get_api_post_table(api);
-		if (likely(!api_table)) {
-			//plugin doesn't provide this api table
-			continue;
-		}
-
-		pfn_routine = get_api_function(api_table, func_offset);
-		if (likely(!pfn_routine)) {
-			//plugin doesn't provide this function
-			continue;
-		}
+		MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("Calling %s:%s_Post()", plug->file, api_info.name));
 
 		// initialize PublicMetaGlobals
 		PublicMetaGlobals.mres = MRES_UNSET;
-		PublicMetaGlobals.prev_mres = prev_mres;
 		PublicMetaGlobals.status = status;
 
 		// call plugin
-		META_DEBUG(loglevel, ("Calling %s:%s_Post()", iplug->file, api_info->name));
-		api_info->api_caller(pfn_routine, packed_args);
+		api_info.api_caller(pfn_routine, packed_args);
 		API_UNPAUSE_TSC_TRACKING();
 
+		if(unlikely(hook_list_tables_updated)) {
+			hook_list_tables_updated = mFALSE;
+			rebuild_happened = mTRUE;
+			i = Plugins->find_plugin_after_rebuild(api, mTRUE, plug, count, plugs);
+		}
+
 		// plugin's result code
-		mres = PublicMetaGlobals.mres;
-		if (unlikely(mres > status))
+		META_RES mres=PublicMetaGlobals.mres;
+		if(unlikely(mres > status))
 			status = mres;
 
 		// save this for successive plugins to see
-		prev_mres = mres;
+		PublicMetaGlobals.prev_mres = mres;
 
-		if (unlikely(mres == MRES_UNSET))
-			META_WARNING("Plugin didn't set meta_result: %s:%s_Post()", iplug->file, api_info->name);
-		else if (unlikely(mres == MRES_SUPERCEDE))
-			META_WARNING("MRES_SUPERCEDE not valid in Post functions: %s:%s_Post()", iplug->file, api_info->name);
+		if(unlikely(mres==MRES_UNSET))
+			META_WARNING("Plugin didn't set meta_result: %s:%s_Post()", plug->file, api_info.name);
+		else if(unlikely(mres==MRES_SUPERCEDE))
+			META_WARNING("MRES_SUPERCEDE not valid in Post functions: %s:%s_Post()", plug->file, api_info.name);
 	}
 
-	if (unlikely(--call_count > 0)) {
-		//Restore backup
-		PublicMetaGlobals = backup_meta_globals[0];
+	if(unlikely(rebuild_happened))
+		hook_list_tables_updated = mTRUE;
+	if (likely(--reentry_index < 0)) {
+		hook_list_tables_updated = mFALSE;
+	} else {
+		copy_meta_globals(&PublicMetaGlobals, &saved_meta_globals);
 	}
+}
+
+HOT_FUNC void DLLINTERNAL NOINLINE main_hook_function_void(unsigned int api_info_offset, enum_api_t api,
+							   unsigned int func_offset, const void * packed_args) {
+#ifndef __BUILD_FAST_METAMOD__
+	if(unlikely(meta_debug_value >= get_api_info(api, api_info_offset)->loglevel))
+		main_hook_function_void_t<true>(api_info_offset, api, func_offset, packed_args);
+	else
+#endif
+		main_hook_function_void_t<false>(api_info_offset, api, func_offset, packed_args);
 }
 
 // full return typed version of main hook function
-void* DLLINTERNAL main_hook_function(const class_ret_t ret_init,
-	unsigned int api_info_offset, enum_api_t api, unsigned int func_offset, const void* packed_args) {
-	const api_info_t* api_info;
-	int i;
-	META_RES mres, status, prev_mres;
-	MPlugin* iplug;
-	void* pfn_routine;
-#ifndef __BUILD_FAST_METAMOD__
-	int loglevel;
-#endif
-	const void* api_table;
-	meta_globals_t backup_meta_globals[1]{};
+// ret_init is pointer sized; passing it by value is cheaper than by reference.
+template <bool do_debug>
+static inline HOT_FUNC void * DLLINTERNAL main_hook_function_t(const class_ret_t ret_init, unsigned int api_info_offset, //-V801
+							       enum_api_t api, unsigned int func_offset,
+							       const void * packed_args) {
+	api_info_t api_info;
+	const api_plugin_list_t *list;
+	int i, count;
+	MPlugin * const *plugs;
+	META_RES status;
+	meta_globals_t saved_meta_globals;
+	mBOOL rebuild_happened = mFALSE;
+	struct {
+	  class_ret_t orig_ret;
+	  class_ret_t override_ret;
+	} rv, backup_rv;
 
 	//passing offset from api wrapper function makes code faster/smaller
-	api_info = get_api_info(api, api_info_offset);
-
-	//Fix bug with metamod-bot-plugins.
-	if (unlikely(call_count++ > 0)) {
-		//Backup PublicMetaGlobals.
-		backup_meta_globals[0] = PublicMetaGlobals;
-	}
+	api_info = *get_api_info(api, api_info_offset);
 
 	//Return class setup
-	class_ret_t dllret = ret_init;
-	class_ret_t override_ret = ret_init;
-	class_ret_t pub_override_ret = ret_init;
-	class_ret_t orig_ret = ret_init;
-	class_ret_t pub_orig_ret = ret_init;
+	rv.orig_ret=ret_init;
+	rv.override_ret=ret_init;
 
 	//Setup
-#ifndef __BUILD_FAST_METAMOD__
-	loglevel = api_info->loglevel;
-#endif
-	mres = MRES_UNSET;
-	status = MRES_UNSET;
-	prev_mres = MRES_UNSET;
-	pfn_routine = nullptr;
+	status=MRES_UNSET;
+	if (likely(++reentry_index == 0)) {
+		hook_list_tables_updated = mFALSE;
+	} else {
+		// Save meta globals for re-entrant API calls (e.g. pfnRunPlayerMove
+		// calling dllapi functions before returning).
+		copy_meta_globals(&saved_meta_globals, &PublicMetaGlobals);
+	}
 
 	//Pre plugin functions
-	//prev_mres = MRES_UNSET;
-	for (i = 0; likely(i < Plugins->endlist); i++) {
-		iplug = &Plugins->plist[i];
-
-		if (unlikely(iplug->status != PL_RUNNING))
+	PublicMetaGlobals.prev_mres = MRES_UNSET;
+	rebuild_happened = hook_list_tables_updated;
+	list = Plugins->get_hook_list(api);
+	count = list->count;
+	plugs = list->plugs;
+	for(i=0; likely(i < count); i++) {
+		MPlugin *plug = plugs[i];
+		void *pfn_routine=get_api_function(plug->get_api_table(api), func_offset);
+		if(likely(!pfn_routine))
 			continue;
 
-		api_table = iplug->get_api_table(api);
-		if (likely(!api_table)) {
-			//plugin doesn't provide this api table
-			continue;
-		}
-
-		pfn_routine = get_api_function(api_table, func_offset);
-		if (likely(!pfn_routine)) {
-			//plugin doesn't provide this function
-			continue;
-		}
+		MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("Calling %s:%s()", plug->file, api_info.name));
 
 		// initialize PublicMetaGlobals
 		PublicMetaGlobals.mres = MRES_UNSET;
-		PublicMetaGlobals.prev_mres = prev_mres;
 		PublicMetaGlobals.status = status;
-		pub_orig_ret = orig_ret;
-		PublicMetaGlobals.orig_ret = pub_orig_ret.getptr();
-		if (unlikely(status == MRES_SUPERCEDE)) {
-			pub_override_ret = override_ret;
-			PublicMetaGlobals.override_ret = pub_override_ret.getptr();
-		}
+		PublicMetaGlobals.orig_ret = rv.orig_ret.getptr();
+		PublicMetaGlobals.override_ret = rv.override_ret.getptr();
+
+		backup_rv = rv;
 
 		// call plugin
-		META_DEBUG(loglevel, ("Calling %s:%s()", iplug->file, api_info->name));
-		dllret = class_ret_t(api_info->api_caller(pfn_routine, packed_args));
+		class_ret_t dllret = class_ret_t(api_info.api_caller(pfn_routine, packed_args)); //-V821
 		API_UNPAUSE_TSC_TRACKING();
 
+		rv = backup_rv;
+
+		if(unlikely(hook_list_tables_updated)) {
+			hook_list_tables_updated = mFALSE;
+			rebuild_happened = mTRUE;
+			i = Plugins->find_plugin_after_rebuild(api, mFALSE, plug, count, plugs);
+		}
+
 		// plugin's result code
-		mres = PublicMetaGlobals.mres;
-		if (unlikely(mres > status))
+		META_RES mres=PublicMetaGlobals.mres;
+		if(unlikely(mres > status))
 			status = mres;
 
 		// save this for successive plugins to see
-		prev_mres = mres;
+		PublicMetaGlobals.prev_mres = mres;
 
-		if (unlikely(mres == MRES_SUPERCEDE)) {
-			pub_override_ret = dllret;
-			override_ret = dllret;
+		if(unlikely(mres==MRES_SUPERCEDE)) {
+			rv.override_ret = dllret;
 		}
-		else if (unlikely(mres == MRES_UNSET)) {
-			META_WARNING("Plugin didn't set meta_result: %s:%s()", iplug->file, api_info->name);
+		else if(unlikely(mres==MRES_UNSET)) {
+			META_WARNING("Plugin didn't set meta_result: %s:%s()", plug->file, api_info.name);
 		}
 	}
-
-	call_count--;
 
 	//Api call
-	if (likely(status != MRES_SUPERCEDE)) {
+	if(likely(status!=MRES_SUPERCEDE)) {
 		//get api table
-		api_table = *api_tables[api];
+		const void *api_table = *api_tables[api];
 
-		if (likely(api_table)) {
-			pfn_routine = get_api_function(api_table, func_offset);
-			if (likely(pfn_routine)) {
-				META_DEBUG(loglevel, ("Calling %s:%s()", (api == e_api_engine) ? "engine" : GameDLL.file, api_info->name));
-				dllret = class_ret_t(api_info->api_caller(pfn_routine, packed_args));
+		if(likely(api_table)) {
+			void *pfn_routine = get_api_function(api_table, func_offset);
+			if(likely(pfn_routine)) {
+				MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("Calling %s:%s()", api_owner_name(api), api_info.name));
+				class_ret_t dllret = class_ret_t(api_info.api_caller(pfn_routine, packed_args));
 				API_UNPAUSE_TSC_TRACKING();
-				orig_ret = dllret;
-			}
-			else {
+				rv.orig_ret = dllret;
+			} else {
 				// don't complain for NULL routines in NEW_DLL_FUNCTIONS
-				if (unlikely(api != e_api_newapi))
-					META_WARNING("Couldn't find api call: %s:%s", api == e_api_engine ? "engine" : GameDLL.file, api_info->name);
-				status = MRES_UNSET;
+				if(unlikely(api != e_api_newapi))
+					META_WARNING("Couldn't find api call: %s:%s", api_owner_name(api), api_info.name);
+				status=MRES_UNSET;
 			}
-		}
-		else {
+		} else {
 			// don't complain for NULL NEW_DLL_FUNCTIONS-table
-			if (unlikely(api != e_api_newapi))
-				META_DEBUG(loglevel, ("No api table defined for api call: %s:%s", (api == e_api_engine) ? "engine" : GameDLL.file, api_info->name));
-			status = MRES_UNSET;
+			if(unlikely(api != e_api_newapi))
+				MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("No api table defined for api call: %s:%s", api_owner_name(api), api_info.name));
+			status=MRES_UNSET;
 		}
-	}
-	else {
-		META_DEBUG(loglevel, ("Skipped (supercede) %s:%s()", (api == e_api_engine) ? "engine" : GameDLL.file, api_info->name));
-		orig_ret = override_ret;
-		pub_orig_ret = override_ret;
-		PublicMetaGlobals.orig_ret = pub_orig_ret.getptr();
+	} else {
+		MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("Skipped (supercede) %s:%s()", api_owner_name(api), api_info.name));
+		rv.orig_ret = rv.override_ret;
 	}
 
-	call_count++;
-
-	//Pre plugin functions
-	prev_mres = MRES_UNSET;
-	for (i = 0; likely(i < Plugins->endlist); i++) {
-		iplug = &Plugins->plist[i];
-
-		if (unlikely(iplug->status != PL_RUNNING))
+	//Post plugin functions
+	PublicMetaGlobals.prev_mres = MRES_UNSET;
+	rebuild_happened = (mBOOL)(rebuild_happened | hook_list_tables_updated);
+	hook_list_tables_updated = mFALSE;
+	list = Plugins->get_hook_post_list(api);
+	count = list->count;
+	plugs = list->plugs;
+	for(i=0; likely(i < count); i++) {
+		MPlugin *plug = plugs[i];
+		void *pfn_routine=get_api_function(plug->get_api_post_table(api), func_offset);
+		if(likely(!pfn_routine))
 			continue;
 
-		api_table = iplug->get_api_post_table(api);
-		if (likely(!api_table)) {
-			//plugin doesn't provide this api table
-			continue;
-		}
-
-		pfn_routine = get_api_function(api_table, func_offset);
-		if (likely(!pfn_routine)) {
-			//plugin doesn't provide this function
-			continue;
-		}
+		MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("Calling %s:%s_Post()", plug->file, api_info.name));
 
 		// initialize PublicMetaGlobals
 		PublicMetaGlobals.mres = MRES_UNSET;
-		PublicMetaGlobals.prev_mres = prev_mres;
 		PublicMetaGlobals.status = status;
-		pub_orig_ret = orig_ret;
-		PublicMetaGlobals.orig_ret = pub_orig_ret.getptr();
-		if (unlikely(status == MRES_OVERRIDE)) {
-			pub_override_ret = override_ret;
-			PublicMetaGlobals.override_ret = pub_override_ret.getptr();
-		}
+		PublicMetaGlobals.orig_ret = rv.orig_ret.getptr();
+		PublicMetaGlobals.override_ret = rv.override_ret.getptr();
+
+		backup_rv = rv;
 
 		// call plugin
-		META_DEBUG(loglevel, ("Calling %s:%s_Post()", iplug->file, api_info->name));
-		dllret = class_ret_t(api_info->api_caller(pfn_routine, packed_args));
+		class_ret_t dllret = class_ret_t(api_info.api_caller(pfn_routine, packed_args)); //-V821
 		API_UNPAUSE_TSC_TRACKING();
 
+		rv = backup_rv;
+
+		if(unlikely(hook_list_tables_updated)) {
+			hook_list_tables_updated = mFALSE;
+			rebuild_happened = mTRUE;
+			i = Plugins->find_plugin_after_rebuild(api, mTRUE, plug, count, plugs);
+		}
+
 		// plugin's result code
-		mres = PublicMetaGlobals.mres;
-		if (unlikely(mres > status))
+		META_RES mres=PublicMetaGlobals.mres;
+		if(unlikely(mres > status))
 			status = mres;
 
 		// save this for successive plugins to see
-		prev_mres = mres;
+		PublicMetaGlobals.prev_mres = mres;
 
-		if (unlikely(mres == MRES_OVERRIDE)) {
-			pub_override_ret = dllret;
-			override_ret = dllret;
+		if(unlikely(mres==MRES_OVERRIDE)) {
+			rv.override_ret = dllret;
 		}
-		else if (unlikely(mres == MRES_UNSET)) {
-			META_WARNING("Plugin didn't set meta_result: %s:%s_Post()", iplug->file, api_info->name);
+		else if(unlikely(mres==MRES_UNSET)) {
+			META_WARNING("Plugin didn't set meta_result: %s:%s_Post()", plug->file, api_info.name);
 		}
-		else if (unlikely(mres == MRES_SUPERCEDE)) {
-			META_WARNING("MRES_SUPERCEDE not valid in Post functions: %s:%s_Post()", iplug->file, api_info->name);
+		else if(unlikely(mres==MRES_SUPERCEDE)) {
+			META_WARNING("MRES_SUPERCEDE not valid in Post functions: %s:%s_Post()", plug->file, api_info.name);
 		}
 	}
 
-	if (unlikely(--call_count > 0)) {
-		//Restore backup
-		PublicMetaGlobals = backup_meta_globals[0];
+	if(unlikely(rebuild_happened))
+		hook_list_tables_updated = mTRUE;
+	if (likely(--reentry_index < 0)) {
+		hook_list_tables_updated = mFALSE;
+	} else {
+		copy_meta_globals(&PublicMetaGlobals, &saved_meta_globals);
 	}
 
 	//return value is passed through ret_init!
-	if (likely(status != MRES_OVERRIDE)) {
-		return*static_cast<void**>(orig_ret.getptr());
+	if(likely(status!=MRES_OVERRIDE)) {
+		return(*(void**)rv.orig_ret.getptr());
+	} else {
+		MAYBE_META_DEBUG(do_debug, api_info.loglevel, ("Returning (override) %s()", api_info.name));
+		return(*(void**)rv.override_ret.getptr());
 	}
-	META_DEBUG(loglevel, ("Returning (override) %s()", api_info->name));
-	return*static_cast<void**>(override_ret.getptr());
+}
+
+HOT_FUNC void * DLLINTERNAL NOINLINE main_hook_function(const class_ret_t ret_init, unsigned int api_info_offset, //-V801
+							enum_api_t api, unsigned int func_offset,
+							const void * packed_args) {
+#ifndef __BUILD_FAST_METAMOD__
+	if(unlikely(meta_debug_value >= get_api_info(api, api_info_offset)->loglevel))
+		return main_hook_function_t<true>(ret_init, api_info_offset, api, func_offset, packed_args);
+	else
+#endif
+		return main_hook_function_t<false>(ret_init, api_info_offset, api, func_offset, packed_args);
 }
 
 //
 // Macros for creating api caller functions
 //
 #define BEGIN_API_CALLER_FUNC(ret_type, args_type_code) \
-	void * DLLINTERNAL _COMBINE4(api_caller_, ret_type, _args_, args_type_code)(const void * func, const void * packed_args) { \
+	HOT_FUNC void * DLLINTERNAL _COMBINE4(api_caller_, ret_type, _args_, args_type_code)(const void * func, const void * packed_args) { \
 		_COMBINE2(pack_args_type_, args_type_code) * p ATTRIBUTE(unused)= (_COMBINE2(pack_args_type_, args_type_code) *)packed_args;
 #define END_API_CALLER_FUNC(ret_t, args_t, args) \
 		API_PAUSE_TSC_TRACKING(); \
@@ -443,262 +469,258 @@ void* DLLINTERNAL main_hook_function(const class_ret_t ret_init,
 
 //-
 BEGIN_API_CALLER_FUNC(void, ipV)
-END_API_CALLER_FUNC_void((int, const void*, ...), (p->i1, p->p1, p->str))
+END_API_CALLER_FUNC_void( (int, const void*, ...), (p->i1, p->p1, p->str) )
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2pV)
-END_API_CALLER_FUNC_void((const void*, const void*, ...), (p->p1, p->p2, p->str))
+END_API_CALLER_FUNC_void( (const void*, const void*, ...), (p->p1, p->p2, p->str) )
 
 //-
 BEGIN_API_CALLER_FUNC(void, void)
-END_API_CALLER_FUNC_void((), ())
+END_API_CALLER_FUNC_void( (void), () )
 
 BEGIN_API_CALLER_FUNC(ptr, void)
-END_API_CALLER_FUNC(void*, (), ())
+END_API_CALLER_FUNC(void*, (void), () )
 
 BEGIN_API_CALLER_FUNC(int, void)
-END_API_CALLER_FUNC(int, (), ())
+END_API_CALLER_FUNC(int, (void), () )
 
 BEGIN_API_CALLER_FUNC(float, void)
-END_API_CALLER_FUNC(float, (), ())
+END_API_CALLER_FUNC(float, (void), () )
 
 //-
 BEGIN_API_CALLER_FUNC(float, 2f)
-END_API_CALLER_FUNC(float, (float, float), (p->f1, p->f2))
+END_API_CALLER_FUNC( float, (float, float), (p->f1, p->f2) )
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2i)
-END_API_CALLER_FUNC_void((int, int), (p->i1, p->i2));
+END_API_CALLER_FUNC_void( (int, int), (p->i1, p->i2) );
 
 BEGIN_API_CALLER_FUNC(int, 2i)
-END_API_CALLER_FUNC(int, (int, int), (p->i1, p->i2));
+END_API_CALLER_FUNC(int, (int, int), (p->i1, p->i2) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2i2p)
-END_API_CALLER_FUNC_void((int, int, const void*, const void*), (p->i1, p->i2, p->p1, p->p2));
+END_API_CALLER_FUNC_void( (int, int, const void*, const void*), (p->i1, p->i2, p->p1, p->p2) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2i2pi2p)
-END_API_CALLER_FUNC_void((int, int, const void*, const void*, int, const void*, const void*), (p->i1, p->i2, p->p1, p->p2, p->i3, p->p3, p->p4));
-
-//-
-BEGIN_API_CALLER_FUNC(void, 2i2pi2v3)
-END_API_CALLER_FUNC_void((int, int, const void*, const void*, int, Vector, Vector), (p->i1, p->i2, p->p1, p->p2, p->i3, p->v1, p->v2));
+END_API_CALLER_FUNC_void( (int, int, const void*, const void*, int, const void*, const void*), (p->i1, p->i2, p->p1, p->p2, p->i3, p->p3, p->p4) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2p)
-END_API_CALLER_FUNC_void((const void*, const void*), (p->p1, p->p2));
+END_API_CALLER_FUNC_void( (const void*, const void*), (p->p1, p->p2) );
 
 BEGIN_API_CALLER_FUNC(ptr, 2p)
-END_API_CALLER_FUNC(void*, (const void*, const void*), (p->p1, p->p2));
+END_API_CALLER_FUNC(void*, (const void*, const void*), (p->p1, p->p2) );
 
 BEGIN_API_CALLER_FUNC(int, 2p)
-END_API_CALLER_FUNC(int, (const void*, const void*), (p->p1, p->p2));
+END_API_CALLER_FUNC(int, (const void*, const void*), (p->p1, p->p2) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2p2f)
-END_API_CALLER_FUNC_void((const void*, const void*, float, float), (p->p1, p->p2, p->f1, p->f2));
+END_API_CALLER_FUNC_void( (const void*, const void*, float, float), (p->p1, p->p2, p->f1, p->f2) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2p2i2p)
-END_API_CALLER_FUNC_void((const void*, const void*, int, int, const void*, const void*), (p->p1, p->p2, p->i1, p->i2, p->p3, p->p4));
+END_API_CALLER_FUNC_void( (const void*, const void*, int, int, const void*, const void*), (p->p1, p->p2, p->i1, p->i2, p->p3, p->p4) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2p3fus2uc)
-END_API_CALLER_FUNC_void((const void*, const void*, float, float, float, unsigned short, unsigned char, unsigned char), (p->p1, p->p2, p->f1, p->f2, p->f3, p->us1, p->uc1, p->uc2));
+END_API_CALLER_FUNC_void( (const void*, const void*, float, float, float, unsigned short, unsigned char, unsigned char), (p->p1, p->p2, p->f1, p->f2, p->f3, p->us1, p->uc1, p->uc2) );
 
 //-
 BEGIN_API_CALLER_FUNC(ptr, 2pf)
-END_API_CALLER_FUNC(void*, (const void*, const void*, float), (p->p1, p->p2, p->f1));
+END_API_CALLER_FUNC(void*, (const void*, const void*, float), (p->p1, p->p2, p->f1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2pfi)
-END_API_CALLER_FUNC_void((const void*, const void*, float, int), (p->p1, p->p2, p->f1, p->i1));
+END_API_CALLER_FUNC_void( (const void*, const void*, float, int), (p->p1, p->p2, p->f1, p->i1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2pi)
-END_API_CALLER_FUNC_void((const void*, const void*, int), (p->p1, p->p2, p->i1));
+END_API_CALLER_FUNC_void( (const void*, const void*, int), (p->p1, p->p2, p->i1) );
 
 BEGIN_API_CALLER_FUNC(int, 2pi)
-END_API_CALLER_FUNC(int, (const void*, const void*, int), (p->p1, p->p2, p->i1));
+END_API_CALLER_FUNC(int, (const void*, const void*, int), (p->p1, p->p2, p->i1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2pui)
-END_API_CALLER_FUNC_void((const void*, const void*, unsigned int), (p->p1, p->p2, p->ui1));
+END_API_CALLER_FUNC_void( (const void*, const void*, unsigned int), (p->p1, p->p2, p->ui1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2pi2p)
-END_API_CALLER_FUNC_void((const void*, const void*, int, const void*, const void*), (p->p1, p->p2, p->i1, p->p3, p->p4));
+END_API_CALLER_FUNC_void( (const void*, const void*, int, const void*, const void*), (p->p1, p->p2, p->i1, p->p3, p->p4) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 2pif2p)
-END_API_CALLER_FUNC_void((const void*, const void*, int, float, const void*, const void*), (p->p1, p->p2, p->i1, p->f1, p->p3, p->p4));
+END_API_CALLER_FUNC_void( (const void*, const void*, int, float, const void*, const void*), (p->p1, p->p2, p->i1, p->f1, p->p3, p->p4) );
 
 //-
 BEGIN_API_CALLER_FUNC(int, 3i)
-END_API_CALLER_FUNC(int, (int, int, int), (p->i1, p->i2, p->i3));
+END_API_CALLER_FUNC(int, (int, int, int), (p->i1, p->i2, p->i3) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 3p)
-END_API_CALLER_FUNC_void((const void*, const void*, const void*), (p->p1, p->p2, p->p3));
+END_API_CALLER_FUNC_void( (const void*, const void*, const void*), (p->p1, p->p2, p->p3) );
 
 BEGIN_API_CALLER_FUNC(ptr, 3p)
-END_API_CALLER_FUNC(void*, (const void*, const void*, const void*), (p->p1, p->p2, p->p3));
+END_API_CALLER_FUNC(void*, (const void*, const void*, const void*), (p->p1, p->p2, p->p3) );
 
 BEGIN_API_CALLER_FUNC(int, 3p)
-END_API_CALLER_FUNC(int, (const void*, const void*, const void*), (p->p1, p->p2, p->p3));
+END_API_CALLER_FUNC(int, (const void*, const void*, const void*), (p->p1, p->p2, p->p3) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 3p2f2i)
-END_API_CALLER_FUNC_void((const void*, const void*, const void*, float, float, int, int), (p->p1, p->p2, p->p3, p->f1, p->f2, p->i1, p->i2));
+END_API_CALLER_FUNC_void( (const void*, const void*, const void*, float, float, int, int), (p->p1, p->p2, p->p3, p->f1, p->f2, p->i1, p->i2) );
 
 //-
 BEGIN_API_CALLER_FUNC(int, 3pi2p)
-END_API_CALLER_FUNC(int, (const void*, const void*, const void*, int, const void*, const void*), (p->p1, p->p2, p->p3, p->i1, p->p4, p->p5));
+END_API_CALLER_FUNC(int, (const void*, const void*, const void*, int, const void*, const void*), (p->p1, p->p2, p->p3, p->i1, p->p4, p->p5) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 4p)
-END_API_CALLER_FUNC_void((const void*, const void*, const void*, const void*), (p->p1, p->p2, p->p3, p->p4));
+END_API_CALLER_FUNC_void( (const void*, const void*, const void*, const void*), (p->p1, p->p2, p->p3, p->p4) );
 
 BEGIN_API_CALLER_FUNC(int, 4p)
-END_API_CALLER_FUNC(int, (const void*, const void*, const void*, const void*), (p->p1, p->p2, p->p3, p->p4));
+END_API_CALLER_FUNC(int, (const void*, const void*, const void*, const void*), (p->p1, p->p2, p->p3, p->p4) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, 4pi)
-END_API_CALLER_FUNC_void((const void*, const void*, const void*, const void*, int), (p->p1, p->p2, p->p3, p->p4, p->i1));
+END_API_CALLER_FUNC_void( (const void*, const void*, const void*, const void*, int), (p->p1, p->p2, p->p3, p->p4, p->i1) );
 
 BEGIN_API_CALLER_FUNC(int, 4pi)
-END_API_CALLER_FUNC(int, (const void*, const void*, const void*, const void*, int), (p->p1, p->p2, p->p3, p->p4, p->i1));
+END_API_CALLER_FUNC(int, (const void*, const void*, const void*, const void*, int), (p->p1, p->p2, p->p3, p->p4, p->i1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, f)
-END_API_CALLER_FUNC_void((float), (p->f1));
+END_API_CALLER_FUNC_void( (float), (p->f1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, i)
-END_API_CALLER_FUNC_void((int), (p->i1));
+END_API_CALLER_FUNC_void( (int), (p->i1) );
 
 BEGIN_API_CALLER_FUNC(int, i)
-END_API_CALLER_FUNC(int, (int), (p->i1));
+END_API_CALLER_FUNC(int, (int), (p->i1) );
 
 BEGIN_API_CALLER_FUNC(ptr, i)
-END_API_CALLER_FUNC(void*, (int), (p->i1));
+END_API_CALLER_FUNC(void*, (int), (p->i1) );
 
 BEGIN_API_CALLER_FUNC(uint, ui)
-END_API_CALLER_FUNC(unsigned int, (unsigned int), (p->ui1));
+END_API_CALLER_FUNC(unsigned int, (unsigned int), (p->ui1) );
 
 BEGIN_API_CALLER_FUNC(ptr, ui)
-END_API_CALLER_FUNC(void*, (unsigned int), (p->ui1));
+END_API_CALLER_FUNC(void*, (unsigned int), (p->ui1) );
 
 //-
 BEGIN_API_CALLER_FUNC(ulong, ul)
-END_API_CALLER_FUNC(unsigned long, (unsigned long), (p->ul1));
+END_API_CALLER_FUNC(unsigned long, (unsigned long), (p->ul1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, i2p)
-END_API_CALLER_FUNC_void((int, const void*, const void*), (p->i1, p->p1, p->p2));
+END_API_CALLER_FUNC_void( (int, const void*, const void*), (p->i1, p->p1, p->p2) );
 
 BEGIN_API_CALLER_FUNC(int, i2p)
-END_API_CALLER_FUNC(int, (int, const void*, const void*), (p->i1, p->p1, p->p2));
+END_API_CALLER_FUNC(int, (int, const void*, const void*), (p->i1, p->p1, p->p2) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, i3p)
-END_API_CALLER_FUNC_void((int, const void*, const void*, const void*), (p->i1, p->p1, p->p2, p->p3));
+END_API_CALLER_FUNC_void( (int, const void*, const void*, const void*), (p->i1, p->p1, p->p2, p->p3) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, ip)
-END_API_CALLER_FUNC_void((int, const void*), (p->i1, p->p1));
+END_API_CALLER_FUNC_void( (int, const void*), (p->i1, p->p1) );
 
 BEGIN_API_CALLER_FUNC(ushort, ip)
-END_API_CALLER_FUNC(unsigned short, (int, const void*), (p->i1, p->p1));
+END_API_CALLER_FUNC( unsigned short, (int, const void*), (p->i1, p->p1) );
 
 BEGIN_API_CALLER_FUNC(int, ip)
-END_API_CALLER_FUNC(int, (int, const void*), (p->i1, p->p1));
+END_API_CALLER_FUNC( int, (int, const void*), (p->i1, p->p1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, ipusf2p2f4i)
-END_API_CALLER_FUNC_void((int, const void*, unsigned short, float, const void*, const void*, float, float, int, int, int, int), (p->i1, p->p1, p->us1, p->f1, p->p2, p->p3, p->f2, p->f3, p->i2, p->i3, p->i4, p->i5));
+END_API_CALLER_FUNC_void( (int, const void*, unsigned short, float, const void*, const void*, float, float, int, int, int, int), (p->i1, p->p1, p->us1, p->f1, p->p2, p->p3, p->f2, p->f3, p->i2, p->i3, p->i4, p->i5) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, p)
-END_API_CALLER_FUNC_void((const void*), (p->p1));
+END_API_CALLER_FUNC_void( (const void*), (p->p1) );
 
 BEGIN_API_CALLER_FUNC(ptr, p)
-END_API_CALLER_FUNC(void*, (const void*), (p->p1));
+END_API_CALLER_FUNC(void*, (const void*), (p->p1) );
 
 BEGIN_API_CALLER_FUNC(char, p)
-END_API_CALLER_FUNC(char, (const void*), (p->p1));
+END_API_CALLER_FUNC(char, (const void*), (p->p1) );
 
 BEGIN_API_CALLER_FUNC(int, p)
-END_API_CALLER_FUNC(int, (const void*), (p->p1));
+END_API_CALLER_FUNC(int, (const void*), (p->p1) );
 
 BEGIN_API_CALLER_FUNC(uint, p)
-END_API_CALLER_FUNC(unsigned int, (const void*), (p->p1));
+END_API_CALLER_FUNC(unsigned int, (const void*), (p->p1) );
 
 BEGIN_API_CALLER_FUNC(float, p)
-END_API_CALLER_FUNC(float, (const void*), (p->p1));
+END_API_CALLER_FUNC(float, (const void*), (p->p1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, p2f)
-END_API_CALLER_FUNC_void((const void*, float, float), (p->p1, p->f1, p->f2));
+END_API_CALLER_FUNC_void( (const void*, float, float), (p->p1, p->f1, p->f2) );
 
 //-
 BEGIN_API_CALLER_FUNC(int, p2fi)
-END_API_CALLER_FUNC(int, (const void*, float, float, int), (p->p1, p->f1, p->f2, p->i1));
+END_API_CALLER_FUNC(int, (const void*, float, float, int), (p->p1, p->f1, p->f2, p->i1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, p2i)
-END_API_CALLER_FUNC_void((const void*, int, int), (p->p1, p->i1, p->i2));
+END_API_CALLER_FUNC_void( (const void*, int, int), (p->p1, p->i1, p->i2) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, p3i)
-END_API_CALLER_FUNC_void((const void*, int, int, int), (p->p1, p->i1, p->i2, p->i3));
+END_API_CALLER_FUNC_void( (const void*, int, int, int), (p->p1, p->i1, p->i2, p->i3) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, p4i)
-END_API_CALLER_FUNC_void((const void*, int, int, int, int), (p->p1, p->i1, p->i2, p->i3, p->i4));
+END_API_CALLER_FUNC_void( (const void*, int, int, int, int), (p->p1, p->i1, p->i2, p->i3, p->i4) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, puc)
-END_API_CALLER_FUNC_void((const void*, unsigned char), (p->p1, p->uc1));
+END_API_CALLER_FUNC_void( (const void*, unsigned char), (p->p1, p->uc1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, pf)
-END_API_CALLER_FUNC_void((const void*, float), (p->p1, p->f1));
+END_API_CALLER_FUNC_void( (const void*, float), (p->p1, p->f1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, pfp)
-END_API_CALLER_FUNC_void((const void*, float, const void*), (p->p1, p->f1, p->p2));
+END_API_CALLER_FUNC_void( (const void*, float, const void*), (p->p1, p->f1, p->p2) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, pi)
-END_API_CALLER_FUNC_void((const void*, int), (p->p1, p->i1));
+END_API_CALLER_FUNC_void( (const void*, int), (p->p1, p->i1) );
 
 BEGIN_API_CALLER_FUNC(ptr, pi)
-END_API_CALLER_FUNC(void*, (const void*, int), (p->p1, p->i1));
+END_API_CALLER_FUNC(void*, (const void*, int), (p->p1, p->i1) );
 
 BEGIN_API_CALLER_FUNC(int, pi)
-END_API_CALLER_FUNC(int, (const void*, int), (p->p1, p->i1));
+END_API_CALLER_FUNC(int, (const void*, int), (p->p1, p->i1) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, pi2p)
-END_API_CALLER_FUNC_void((const void*, int, const void*, const void*), (p->p1, p->i1, p->p2, p->p3));
+END_API_CALLER_FUNC_void( (const void*, int, const void*, const void*), (p->p1, p->i1, p->p2, p->p3) );
 
 //-
 BEGIN_API_CALLER_FUNC(int, pi2p2ip)
-END_API_CALLER_FUNC(int, (const void*, int, const void*, const void*, int, int, const void*), (p->p1, p->i1, p->p2, p->p3, p->i2, p->i3, p->p4));
+END_API_CALLER_FUNC(int, (const void*, int, const void*, const void*, int, int, const void*), (p->p1, p->i1, p->p2, p->p3, p->i2, p->i3, p->p4) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, pip)
-END_API_CALLER_FUNC_void((const void*, int, const void*), (p->p1, p->i1, p->p2));
+END_API_CALLER_FUNC_void( (const void*, int, const void*), (p->p1, p->i1, p->p2) );
 
 BEGIN_API_CALLER_FUNC(ptr, pip)
-END_API_CALLER_FUNC(void*, (const void*, int, const void*), (p->p1, p->i1, p->p2));
+END_API_CALLER_FUNC(void*, (const void*, int, const void*), (p->p1, p->i1, p->p2) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, pip2f2i)
-END_API_CALLER_FUNC_void((const void*, int, const void*, float, float, int, int), (p->p1, p->i1, p->p2, p->f1, p->f2, p->i2, p->i3));
+END_API_CALLER_FUNC_void( (const void*, int, const void*, float, float, int, int), (p->p1, p->i1, p->p2, p->f1, p->f2, p->i2, p->i3) );
 
 //-
 BEGIN_API_CALLER_FUNC(void, pip2f4i2p)
-END_API_CALLER_FUNC_void((const void*, int, const void*, float, float, int, int, int, int, const void*, const void*), (p->p1, p->i1, p->p2, p->f1, p->f2, p->i2, p->i3, p->i4, p->i5, p->p3, p->p4));
+END_API_CALLER_FUNC_void( (const void*, int, const void*, float, float, int, int, int, int, const void*, const void*), (p->p1, p->i1, p->p2, p->f1, p->f2, p->i2, p->i3, p->i4, p->i5, p->p3, p->p4) );

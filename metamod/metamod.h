@@ -48,22 +48,19 @@
 #include "meta_eiface.h"        // HL_enginefuncs_t, meta_enginefuncs_t
 #include "engine_t.h"           // engine_t, Engine
 
- // file that lists plugins to load at startup
-constexpr const char* PLUGINS_INI = "addons/metamod/plugins.ini";
-constexpr const char* OLD_PLUGINS_INI = "metamod.ini";
-
-// file that lists maps where expensive hooks should be enabled
-constexpr const char* SLOWHOOKS_INI = "addons/metamod/slowhooks.ini";
+// file that lists plugins to load at startup
+#define PLUGINS_INI			"addons/metamod/plugins.ini"
+#define OLD_PLUGINS_INI		"metamod.ini"
 
 // file that contains commands to metamod plugins at startup
-constexpr const char* EXEC_CFG = "addons/metamod/exec.cfg";
-constexpr const char* OLD_EXEC_CFG = "metaexec.cfg";
+#define EXEC_CFG			"addons/metamod/exec.cfg"
+#define OLD_EXEC_CFG		"metaexec.cfg"
 
 // previously, file that contained path for an override-gamedll
-constexpr const char* OLD_GAMEDLL_TXT = "metagame.ini";
+#define OLD_GAMEDLL_TXT		"metagame.ini"
 
 // generic config file
-constexpr const char* CONFIG_INI = "addons/metamod/config.ini";
+#define CONFIG_INI			"addons/metamod/config.ini"
 
 // metamod module handle
 extern DLHANDLE metamod_handle DLLHIDDEN;
@@ -71,40 +68,42 @@ extern DLHANDLE metamod_handle DLLHIDDEN;
 // cvar to contain version
 extern cvar_t meta_version DLLHIDDEN;
 
+// Game DLL function tables (hot path, extracted for cache locality).
+extern gamedll_funcs_t GameDLL_funcs DLLHIDDEN;
+
 // Info about the game dll/mod.
 typedef struct gamedll_s {
+	char const *file;		// ie "cs_i386.so"
+	const char *desc;		// ie "Counter-Strike"
+	DLHANDLE handle;
 	char name[NAME_MAX];		// ie "cstrike" (from gamedir)
-	const char* desc;				// ie "Counter-Strike"
 	char gamedir[PATH_MAX];		// ie "/home/willday/half-life/cstrike"
 	char pathname[PATH_MAX];	// ie "/home/willday/half-life/cstrike/dlls/cs_i386.so"
-	char const* file;			// ie "cs_i386.so"
 	char real_pathname[PATH_MAX];	// in case pathname overridden by bot, etc
-	DLHANDLE handle;
-	gamedll_funcs_t funcs;		// dllapi_table, newapi_table
 } gamedll_t;
 extern gamedll_t GameDLL DLLHIDDEN;
 
 // SDK variables for storing engine funcs and globals.
 extern HL_enginefuncs_t g_engfuncs DLLHIDDEN;
-extern globalvars_t* gpGlobals DLLHIDDEN;
+extern globalvars_t *gpGlobals DLLHIDDEN;
 
 // Our modified version of the engine funcs, to give to plugins.
 extern meta_enginefuncs_t g_plugin_engfuncs DLLHIDDEN;
 
 // Config structure.
-extern MConfig* Config DLLHIDDEN;
+extern MConfig *Config DLLHIDDEN;
 
 // List of plugins loaded/opened/running.
-extern MPluginList* Plugins DLLHIDDEN;
+extern MPluginList *Plugins DLLHIDDEN;
 
 // List of command functions registered by plugins.
-extern MRegCmdList* RegCmds DLLHIDDEN;
+extern MRegCmdList *RegCmds DLLHIDDEN;
 
 // List of cvar structures registered by plugins.
-extern MRegCvarList* RegCvars DLLHIDDEN;
+extern MRegCvarList *RegCvars DLLHIDDEN;
 
 // List of user messages registered by gamedll.
-extern MRegMsgList* RegMsgs DLLHIDDEN;
+extern MRegMsgList *RegMsgs DLLHIDDEN;
 
 // Data provided to plugins.
 // Separate copies to prevent plugins from modifying "readable" parts.
@@ -113,23 +112,10 @@ extern meta_globals_t PublicMetaGlobals DLLHIDDEN;
 extern meta_globals_t PrivateMetaGlobals DLLHIDDEN;
 
 // hook function tables
-extern DLL_FUNCTIONS* g_pHookedDllFunctions DLLHIDDEN;
-extern NEW_DLL_FUNCTIONS* g_pHookedNewDllFunctions DLLHIDDEN;
+extern DLL_FUNCTIONS *g_pHookedDllFunctions DLLHIDDEN;
+extern NEW_DLL_FUNCTIONS *g_pHookedNewDllFunctions DLLHIDDEN;
 
 extern int metamod_not_loaded DLLHIDDEN;
-
-// function tables that have all hooks enabled
-extern meta_enginefuncs_t g_slow_hooks_table_engine;
-extern DLL_FUNCTIONS g_slow_hooks_table_dll;
-extern NEW_DLL_FUNCTIONS g_slow_hooks_table_newdll;
-
-// function tables which have expensive hooks disabled
-extern meta_enginefuncs_t g_fast_hooks_table_engine;
-extern DLL_FUNCTIONS g_fast_hooks_table_dll;
-extern NEW_DLL_FUNCTIONS g_fast_hooks_table_newdll;
-
-// pointer to the engine's dll function table. For enabling/disabling hooks without a restart.
-extern DLL_FUNCTIONS* g_engine_dll_funcs_table;
 
 // Holds cached player info, right now only things for querying cvars
 // Max players is always 32, small enough that we can use a static array
@@ -137,10 +123,10 @@ extern MPlayerList g_Players DLLHIDDEN;
 
 extern int requestid_counter DLLHIDDEN;
 
-int DLLINTERNAL metamod_startup();
+int DLLINTERNAL metamod_startup(void);
 
-mBOOL DLLINTERNAL meta_init_gamedll();
-mBOOL DLLINTERNAL meta_load_gamedll();
+mBOOL DLLINTERNAL meta_init_gamedll(void);
+mBOOL DLLINTERNAL meta_load_gamedll(void);
 
 // ===== lotsa macros... ======================================================
 
@@ -223,9 +209,9 @@ extern unsigned long long active_tsc DLLHIDDEN;
 extern unsigned long long min_tsc DLLHIDDEN;
 
 inline unsigned long long DLLINTERNAL GET_TSC(void) {
-	union { struct { unsigned int eax, edx; } split; unsigned long long full; } tsc;
+	union { struct { unsigned int eax, edx;	} split; unsigned long long full; } tsc;
 #ifdef __GNUC__
-	__asm__ __volatile__("rdtsc":"=a"(tsc.split.eax), "=d"(tsc.split.edx));
+	__asm__ __volatile__("rdtsc":"=a"(tsc.split.eax), "=d"(tsc.split.edx));	
 #else
 	__asm
 	{

@@ -23,11 +23,6 @@
 #include "event_flags.h"
 
 // Must be provided by user of this code
-/**
- * Fix me! -caxanga334
- * metamod-p\metamod\metamod.h(85): error C2371: 'g_engfuncs': redefinition; different basic types
- * metamod-p\hlsdk\dlls\enginecallback.h(31): note: see declaration of 'g_engfuncs'
-*/
 extern enginefuncs_t g_engfuncs;
 
 // The actual engine callbacks
@@ -77,6 +72,7 @@ extern enginefuncs_t g_engfuncs;
 #define RANDOM_LONG		(*g_engfuncs.pfnRandomLong)
 #define RANDOM_FLOAT	(*g_engfuncs.pfnRandomFloat)
 #define GETPLAYERWONID	(*g_engfuncs.pfnGetPlayerWONId)
+#define GETPLAYERAUTHID	(*g_engfuncs.pfnGetPlayerAuthId)
 
 inline void MESSAGE_BEGIN( int msg_dest, int msg_type, const float *pOrigin = NULL, edict_t *ed = NULL ) {
 	(*g_engfuncs.pfnMessageBegin)(msg_dest, msg_type, pOrigin, ed);

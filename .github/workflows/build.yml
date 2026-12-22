@@ -1,557 +1,140 @@
 name: Build
 
-on: ["push", "workflow_dispatch"]
-
-# ---------------------------------------------------------------------------
-# This workflow produces six separate artifact sets for comparison:
-#
-#   AMBuild jobs  (build_ambuild):
-#     - Linux x86    (ubuntu-22.04 runner, GCC, 32-bit, gcc-multilib)
-#     - Linux AMD64  (ubuntu-22.04 runner, GCC, 64-bit)
-#     - Win32        (windows-2022 runner, MSVC, 32-bit)
-#
-#   Native jobs   (build_native):
-#     - Linux x86    (ubuntu-22.04 runner, GCC, 32-bit, gcc-multilib)
-#     - Linux AMD64  (ubuntu-22.04 runner, GCC, 64-bit)
-#     - Win32        (windows-2022 runner, MSVC, 32-bit)
-#
-# Why ubuntu-22.04 for all Linux builds:
-#   Node 24 (used by actions/checkout, upload-artifact, etc.) requires
-#   glibc 2.28+, but ubuntu:18.04 only provides glibc 2.27, making Node 24
-#   actions fail inside that container.  All Linux jobs therefore run on a
-#   bare ubuntu-22.04 runner.  For 32-bit builds, gcc-multilib/g++-multilib
-#   provide the i386 cross-compilation support.  The resulting .so will be
-#   linked against glibc 2.35 (ubuntu-22.04) rather than 2.27, which is
-#   acceptable for modern GoldSrc server deployments.
-#
-# short-sha: we use github.sha directly instead of the benjlevesque/short-sha
-#   action — v2.2 runs on deprecated Node 20 and v3.0.0 was never published.
-# ---------------------------------------------------------------------------
-
-
-# Skip build when commit message contains '[ci skip]'
-defaults:
-  run:
-    shell: bash
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: false
+        type: string
+        description: 'Version tag (e.g. v1.21p99) to embed in binary'
 
 jobs:
-
-# ===========================================================================
-#  AMBuild jobs
-# ===========================================================================
-  build_ambuild:
-    name: "[AMBuild] ${{ matrix.build_type }} for ${{ matrix.os_short }}"
-    runs-on: ${{ matrix.os_version }}
-
-    if: "!contains(github.event.head_commit.message, '[ci skip]')"
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # ------------------------------------------------------------------
-          # Linux x86 Release  (AMBuild / GCC / ubuntu-22.04, gcc-multilib)
-          # ------------------------------------------------------------------
-          - os_short: linux
-            os_version: ubuntu-22.04
-            package_ext: tar.gz
-            dbg_ext: dbg
-            cc: gcc
-            cxx: g++
-            vs_arch: unused
-            am_arch: x86
-            multilib: true
-            build_type: release
-            artifact_suffix: ""
-            configure_flags: "--symbol-files --enable-optimize"
-
-          # ------------------------------------------------------------------
-          # Linux x86 Fast  (AMBuild / GCC / ubuntu-22.04, gcc-multilib)
-          # ------------------------------------------------------------------
-          - os_short: linux
-            os_version: ubuntu-22.04
-            package_ext: tar.gz
-            dbg_ext: dbg
-            cc: gcc
-            cxx: g++
-            vs_arch: unused
-            am_arch: x86
-            multilib: true
-            build_type: fast
-            artifact_suffix: "-fast"
-            configure_flags: "--symbol-files --enable-optimize --extra-cppflags=-D__BUILD_FAST_METAMOD__"
-
-          # ------------------------------------------------------------------
-          # Linux AMD64 Release  (AMBuild / GCC / ubuntu-22.04)
-          # No container needed — native 64-bit, no multilib required.
-          # Targets hlds_amd64 / cs_amd64.so deployments.
-          # ------------------------------------------------------------------
-          - os_short: linux-amd64
-            os_version: ubuntu-22.04
-            package_ext: tar.gz
-            dbg_ext: dbg
-            cc: gcc
-            cxx: g++
-            vs_arch: unused
-            am_arch: x86_64
-            multilib: false
-            build_type: release
-            artifact_suffix: ""
-            configure_flags: "--symbol-files --enable-optimize --target-arch=x86_64"
-
-          # ------------------------------------------------------------------
-          # Linux AMD64 Fast  (AMBuild / GCC / ubuntu-22.04)
-          # ------------------------------------------------------------------
-          - os_short: linux-amd64
-            os_version: ubuntu-22.04
-            package_ext: tar.gz
-            dbg_ext: dbg
-            cc: gcc
-            cxx: g++
-            vs_arch: unused
-            am_arch: x86_64
-            multilib: false
-            build_type: fast
-            artifact_suffix: "-fast"
-            configure_flags: "--symbol-files --enable-optimize --target-arch=x86_64 --extra-cppflags=-D__BUILD_FAST_METAMOD__"
-
-          # ------------------------------------------------------------------
-          # Windows Release  (AMBuild / MSVC / windows-2022)
-          # ------------------------------------------------------------------
-          - os_short: win32
-            os_version: windows-2022
-            package_ext: zip
-            dbg_ext: pdb
-            cc: not-used
-            cxx: not-used
-            vs_arch: x32
-            am_arch: x86
-            multilib: false
-            build_type: release
-            artifact_suffix: ""
-            configure_flags: "--symbol-files --enable-optimize"
-
-          # ------------------------------------------------------------------
-          # Windows Fast  (AMBuild / MSVC / windows-2022)
-          # ------------------------------------------------------------------
-          - os_short: win32
-            os_version: windows-2022
-            package_ext: zip
-            dbg_ext: pdb
-            cc: not-used
-            cxx: not-used
-            vs_arch: x32
-            am_arch: x86
-            multilib: false
-            build_type: fast
-            artifact_suffix: "-fast"
-            configure_flags: "--symbol-files --enable-optimize --extra-cppflags=-D__BUILD_FAST_METAMOD__"
-
-          # ------------------------------------------------------------------
-          # Linux x86 Debug  (AMBuild / GCC / ubuntu-22.04, gcc-multilib)
-          # Produces a debug .so with -g3 -ggdb3 -O0 + ASan/UBSan/LSan.
-          # No --enable-optimize; AMBuildScript debug path sets these flags.
-          # ------------------------------------------------------------------
-          - os_short: linux
-            os_version: ubuntu-22.04
-            package_ext: tar.gz
-            dbg_ext: dbg
-            cc: gcc
-            cxx: g++
-            vs_arch: unused
-            am_arch: x86
-            multilib: true
-            build_type: debug
-            artifact_suffix: "-debug"
-            configure_flags: "--symbol-files --enable-debug"
-
-          # ------------------------------------------------------------------
-          # Linux AMD64 Debug  (AMBuild / GCC / ubuntu-22.04)
-          # ------------------------------------------------------------------
-          - os_short: linux-amd64
-            os_version: ubuntu-22.04
-            package_ext: tar.gz
-            dbg_ext: dbg
-            cc: gcc
-            cxx: g++
-            vs_arch: unused
-            am_arch: x86_64
-            multilib: false
-            build_type: debug
-            artifact_suffix: "-debug"
-            configure_flags: "--symbol-files --enable-debug --target-arch=x86_64"
-
-          # ------------------------------------------------------------------
-          # Windows Debug  (AMBuild / MSVC / windows-2022)
-          # /Od /RTC1 /MDd with debug info; no WPO.
-          # ------------------------------------------------------------------
-          - os_short: win32
-            os_version: windows-2022
-            package_ext: zip
-            dbg_ext: pdb
-            cc: not-used
-            cxx: not-used
-            vs_arch: x32
-            am_arch: x86
-            multilib: false
-            build_type: debug
-            artifact_suffix: "-debug"
-            configure_flags: "--symbol-files --enable-debug"
-
+  build-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      # -----------------------------------------------------------------------
-      # Linux x86 setup (ubuntu-22.04 runner, gcc-multilib for 32-bit cross)
-      # -----------------------------------------------------------------------
-      - name: Install dependencies (Linux x86)
-        if: runner.os == 'Linux' && matrix.multilib == true
+      - uses: actions/checkout@v6
+      - name: Install packages
+        run: sudo apt-get -y update && sudo apt-get -y install build-essential gcc-i686-linux-gnu g++-i686-linux-gnu
+      - name: Parse patch version
+        id: ver
+        if: inputs.version
+        env:
+          VERSION_TAG: ${{ inputs.version }}
         run: |
-          sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y gcc g++ gcc-multilib g++-multilib
-          echo "CC=${{ matrix.cc }}"   >> $GITHUB_ENV
-          echo "CXX=${{ matrix.cxx }}" >> $GITHUB_ENV
-
-      # -----------------------------------------------------------------------
-      # Linux AMD64 setup (bare ubuntu-22.04 runner, sudo available)
-      # -----------------------------------------------------------------------
-      - name: Install dependencies (Linux AMD64)
-        if: runner.os == 'Linux' && matrix.multilib == false
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc g++
-          echo "CC=${{ matrix.cc }}"   >> $GITHUB_ENV
-          echo "CXX=${{ matrix.cxx }}" >> $GITHUB_ENV
-
-      # -----------------------------------------------------------------------
-      # Windows setup
-      # -----------------------------------------------------------------------
-      - name: Add MSBuild to PATH (Windows)
-        if: runner.os == 'Windows'
-        uses: microsoft/setup-msbuild@v3
-
-      - name: Set up MSVC environment (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          for /f "usebackq delims=*" %%i in (`vswhere -latest -property installationPath`) do (
-            call "%%i"\Common7\Tools\vsdevcmd.bat -arch=${{ matrix.vs_arch }} -host_arch=x64
-          )
-          for /f "delims== tokens=1,2" %%a in ('set') do (
-            echo>>"%GITHUB_ENV%" %%a=%%b
-          )
-
-      # -----------------------------------------------------------------------
-      # Node.js 24  — required by newer AMBuild versions
-      # -----------------------------------------------------------------------
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v5
+          PATCH=$(echo "$VERSION_TAG" | sed -n 's/^v[0-9]*\.[0-9]*p0*\([0-9]\+\)$/\1/p')
+          if [ -z "$PATCH" ]; then
+            echo "::error::Failed to parse patch version from '$VERSION_TAG'"
+            exit 1
+          fi
+          echo "patch=$PATCH" >> "$GITHUB_OUTPUT"
+          echo "date=$(date +%Y/%m/%d)" >> "$GITHUB_OUTPUT"
+      - name: Build metamod (debug)
+        run: make -j4 -C metamod CC="i686-linux-gnu-gcc" ${{ steps.ver.outputs.patch && format('META_VERSION={0} META_DATE={1}', steps.ver.outputs.patch, steps.ver.outputs.date) || '' }}
+      - name: Build metamod (optimized)
+        run: make -j4 -C metamod CC="i686-linux-gnu-gcc" OPT=opt ${{ steps.ver.outputs.patch && format('META_VERSION={0} META_DATE={1}', steps.ver.outputs.patch, steps.ver.outputs.date) || '' }}
+      - name: Build trace_plugin (optimized)
+        run: make -j4 -C trace_plugin CC="i686-linux-gnu-gcc" OPT=opt
+      - name: Build stub_plugin (optimized)
+        run: make -j4 -C stub_plugin CC="i686-linux-gnu-gcc" OPT=opt
+      - name: Build wdmisc_plugin (optimized)
+        run: make -j4 -C wdmisc_plugin CC="i686-linux-gnu-gcc" OPT=opt
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
         with:
-          node-version: '24'
+          name: linux-binaries
+          path: |
+            metamod/opt.linux_i386/metamod.so
+            trace_plugin/opt.linux_i386/trace_mm.so
+            stub_plugin/opt.linux_i386/stub_mm.so
+            wdmisc_plugin/opt.linux_i386/wdmisc_mm.so
 
-      # -----------------------------------------------------------------------
-      # Python + AMBuild
-      # -----------------------------------------------------------------------
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.11'
-
-      - name: Install AMBuild
-        run: |
-          python -m pip install --upgrade pip wheel
-          pip install git+https://github.com/alliedmodders/ambuild
-
-      # -----------------------------------------------------------------------
-      # Checkout & build
-      # -----------------------------------------------------------------------
-      - name: Fetch Metamod-P
-        uses: actions/checkout@v5
-        with:
-          path: metamod-p
-          submodules: recursive
-
-      - name: Build (AMBuild)
-        working-directory: metamod-p
-        run: |
-          mkdir post
-          cd post
-          export AM_ARCH=${{ matrix.am_arch }}
-          python3 ../configure.py ${{ matrix.configure_flags }}
-          ambuild
-
-      # -----------------------------------------------------------------------
-      # Artifacts
-      # github.sha is the full commit SHA provided natively by GitHub Actions.
-      # No third-party short-sha action is needed or used.
-      # -----------------------------------------------------------------------
-      - name: Upload binary (AMBuild)
-        uses: actions/upload-artifact@v6
-        with:
-          name: metamod-p-ambuild-${{ matrix.os_short }}${{ matrix.artifact_suffix }}-${{ github.sha }}
-          path: metamod-p/post/*
-
-      - name: Upload debug symbols (AMBuild)
-        uses: actions/upload-artifact@v6
-        with:
-          name: metamod-p-ambuild-dbgsym-${{ matrix.os_short }}${{ matrix.artifact_suffix }}-${{ github.sha }}
-          path: metamod-p/post/**/*.${{ matrix.dbg_ext }}
-          if-no-files-found: ignore
-
-
-# ===========================================================================
-#  Native build jobs  (Linux Makefile  /  Windows MSBuild .vcxproj)
-# ===========================================================================
-  build_native:
-    name: "[Native] ${{ matrix.build_type }} for ${{ matrix.os_short }}"
-    runs-on: ${{ matrix.os_version }}
-
-    if: "!contains(github.event.head_commit.message, '[ci skip]')"
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # ------------------------------------------------------------------
-          # Linux x86 Release  (Makefile / GCC / ubuntu-22.04, gcc-multilib)
-          # OPT=opt  →  optimised build, NDEBUG, output to opt.linux_i386/
-          # do_dll_linux copies the final .so to ../dlls/metamod.so
-          # ------------------------------------------------------------------
-          - os_short: linux
-            os_version: ubuntu-22.04
-            build_type: release
-            artifact_suffix: ""
-            multilib: true
-            make_args: "OPT=opt"
-
-          # ------------------------------------------------------------------
-          # Linux x86 Fast  (Makefile / GCC / ubuntu-22.04, gcc-multilib)
-          # OPT=opt-fast  →  OPT=opt + -D__BUILD_FAST_METAMOD__ (the Makefile
-          # injects the define automatically; no EXTRA_CPPFLAGS needed)
-          # ------------------------------------------------------------------
-          - os_short: linux
-            os_version: ubuntu-22.04
-            build_type: fast
-            artifact_suffix: "-fast"
-            multilib: true
-            make_args: "OPT=opt-fast"
-
-          # ------------------------------------------------------------------
-          # Linux AMD64 Release  (Makefile / GCC / ubuntu-22.04)
-          # TARGET=amd64  →  CC="gcc -m64", CCOPT_ARCH=-march=x86-64,
-          # output to opt.linux_amd64/metamod.so
-          # ------------------------------------------------------------------
-          - os_short: linux-amd64
-            os_version: ubuntu-22.04
-            build_type: release
-            artifact_suffix: ""
-            multilib: false
-            make_args: "OPT=opt TARGET=amd64"
-
-          # ------------------------------------------------------------------
-          # Linux AMD64 Fast  (Makefile / GCC / ubuntu-22.04)
-          # ------------------------------------------------------------------
-          - os_short: linux-amd64
-            os_version: ubuntu-22.04
-            build_type: fast
-            artifact_suffix: "-fast"
-            multilib: false
-            make_args: "OPT=opt-fast TARGET=amd64"
-
-          # ------------------------------------------------------------------
-          # Windows Release  (MSBuild / MSVC / windows-2022)
-          # .sln and .vcxproj both live in metamod\.
-          # OutDir = $(SolutionDir)$(Configuration)\ → metamod\Release\
-          # Release config has GenerateDebugInformation=false → no PDB.
-          # ------------------------------------------------------------------
-          - os_short: win32
-            os_version: windows-2022
-            build_type: release
-            artifact_suffix: ""
-            multilib: false
-            msbuild_config: "Release"
-            msbuild_platform: "Win32"
-
-          # ------------------------------------------------------------------
-          # Windows Fast  (MSBuild / MSVC / windows-2022)
-          # Fast is a first-class .sln configuration; __BUILD_FAST_METAMOD__
-          # is already in its PreprocessorDefinitions — no injection needed.
-          # OutDir → metamod\Fast\
-          # ------------------------------------------------------------------
-          - os_short: win32
-            os_version: windows-2022
-            build_type: fast
-            artifact_suffix: "-fast"
-            multilib: false
-            msbuild_config: "Fast"
-            msbuild_platform: "Win32"
-
-          # ------------------------------------------------------------------
-          # Linux x86 Debug  (Makefile / GCC / ubuntu-22.04, gcc-multilib)
-          # Default OPT (no value) → debug build: -g3 -ggdb3 -O0 + sanitizers.
-          # Output goes to debug.linux_i386/ and ../dlls/debug/metamod.so
-          # ------------------------------------------------------------------
-          - os_short: linux
-            os_version: ubuntu-22.04
-            build_type: debug
-            artifact_suffix: "-debug"
-            multilib: true
-            make_args: ""
-
-          # ------------------------------------------------------------------
-          # Linux AMD64 Debug  (Makefile / GCC / ubuntu-22.04)
-          # ------------------------------------------------------------------
-          - os_short: linux-amd64
-            os_version: ubuntu-22.04
-            build_type: debug
-            artifact_suffix: "-debug"
-            multilib: false
-            make_args: "TARGET=amd64"
-
-          # ------------------------------------------------------------------
-          # Windows Debug  (MSBuild / MSVC / windows-2022)
-          # Debug|Win32 config: /Od /RTC1 /MDd /ZI, GenerateDebugInformation=true
-          # OutDir → metamod\Debug\ → produces metamod.dll + metamod.pdb
-          # ------------------------------------------------------------------
-          - os_short: win32
-            os_version: windows-2022
-            build_type: debug
-            artifact_suffix: "-debug"
-            multilib: false
-            msbuild_config: "Debug"
-            msbuild_platform: "Win32"
-
+  build-linux-bionic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      # -----------------------------------------------------------------------
-      # Linux x86 setup (ubuntu-22.04 runner, gcc-multilib for 32-bit cross)
-      # -----------------------------------------------------------------------
-      - name: Install dependencies (Linux x86)
-        if: runner.os == 'Linux' && matrix.multilib == true
+      - uses: actions/checkout@v6
+      - name: Parse patch version
+        id: ver
+        if: inputs.version
+        env:
+          VERSION_TAG: ${{ inputs.version }}
         run: |
-          sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y gcc g++ gcc-multilib g++-multilib
-          echo "CC=gcc"  >> $GITHUB_ENV
-          echo "CXX=g++" >> $GITHUB_ENV
-
-      # -----------------------------------------------------------------------
-      # Linux AMD64 setup (bare ubuntu-22.04 runner, sudo available)
-      # -----------------------------------------------------------------------
-      - name: Install dependencies (Linux AMD64)
-        if: runner.os == 'Linux' && matrix.multilib == false
+          PATCH=$(echo "$VERSION_TAG" | sed -n 's/^v[0-9]*\.[0-9]*p0*\([0-9]\+\)$/\1/p')
+          if [ -z "$PATCH" ]; then
+            echo "::error::Failed to parse patch version from '$VERSION_TAG'"
+            exit 1
+          fi
+          echo "patch=$PATCH" >> "$GITHUB_OUTPUT"
+          echo "date=$(date +%Y/%m/%d)" >> "$GITHUB_OUTPUT"
+      - name: Build in Ubuntu 18.04 i386 container
         run: |
-          sudo apt-get update
-          # shared library packages must be present for the linker to resolve them.
-          sudo apt-get install -y gcc g++ make
-          echo "CC=gcc"  >> $GITHUB_ENV
-          echo "CXX=g++" >> $GITHUB_ENV
-
-      # -----------------------------------------------------------------------
-      # Windows setup
-      # -----------------------------------------------------------------------
-      - name: Add MSBuild to PATH (Windows)
-        if: runner.os == 'Windows'
-        uses: microsoft/setup-msbuild@v3
-
-      # -----------------------------------------------------------------------
-      # Checkout
-      # -----------------------------------------------------------------------
-      - name: Fetch Metamod-P
-        uses: actions/checkout@v5
+          docker run --rm -v "${{ github.workspace }}:/workspace" -w /workspace \
+            lpenz/ubuntu-bionic-i386 \
+            bash -c "apt-get -y update && apt-get -y install build-essential g++ make && \
+              make -j4 -C metamod OPT=opt ${{ steps.ver.outputs.patch && format('META_VERSION={0} META_DATE={1}', steps.ver.outputs.patch, steps.ver.outputs.date) || '' }} && \
+              make -j4 -C trace_plugin OPT=opt && \
+              make -j4 -C stub_plugin OPT=opt && \
+              make -j4 -C wdmisc_plugin OPT=opt"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
         with:
-          path: metamod-p
-          submodules: recursive
+          name: linux-bionic-binaries
+          path: |
+            metamod/opt.linux_i386/metamod.so
+            trace_plugin/opt.linux_i386/trace_mm.so
+            stub_plugin/opt.linux_i386/stub_mm.so
+            wdmisc_plugin/opt.linux_i386/wdmisc_mm.so
 
-      # -----------------------------------------------------------------------
-      # Linux — Makefile build
-      # -----------------------------------------------------------------------
-      - name: Build (Linux Makefile)
-        if: runner.os == 'Linux'
-        working-directory: metamod-p
+  build-windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install packages
+        run: sudo apt-get -y update && sudo apt-get -y install gcc-mingw-w64 g++-mingw-w64
+      - name: Parse patch version
+        id: ver
+        if: inputs.version
+        env:
+          VERSION_TAG: ${{ inputs.version }}
         run: |
-          mkdir -p native_out
-
-          # Drive the metamod subdir directly (the toplevel Makefile just
-          # loops over $(SUBDIRS) from Config.mak; we only need metamod here).
-          #
-          # The Makefile's OPT= and TARGET= variables control everything:
-          #   OPT=opt        → release build  (NDEBUG, -O2, LTO)
-          #   OPT=opt-fast   → fast build     (above + __BUILD_FAST_METAMOD__)
-          #   TARGET=amd64   → 64-bit         (CC="gcc -m64", march=x86-64)
-          #   (default)      → 32-bit         (CC="gcc -m32", march=i686)
-          #
-          # Pre-create dlls/ and dlls/debug/ so the Makefile's $(DLLS_DIR)
-          # prerequisite doesn't fail when trying to mkdir into a missing parent.
-          mkdir -p dlls/debug
-
-          # do_dll_linux builds the .so and installs it to ../dlls/metamod.so
-          # (or ../dlls/debug/metamod.so for the debug OPT= default build).
-          make -C metamod do_dll_linux ${{ matrix.make_args }} -j$(nproc)
-
-          # Collect the final .so — release/fast land in dlls/, debug lands
-          # in dlls/debug/ (the Makefile sets DLLS_DIR := $(DLLS_DIR)/debug
-          # when no OPT is specified).
-          find dlls -name "*.so" | \
-            xargs -I{} cp {} native_out/ 2>/dev/null || true
-
-      # -----------------------------------------------------------------------
-      # Windows — MSBuild build
-      # -----------------------------------------------------------------------
-      - name: Build (Windows MSBuild)
-        if: runner.os == 'Windows'
-        working-directory: metamod-p
-        shell: cmd
+          PATCH=$(echo "$VERSION_TAG" | sed -n 's/^v[0-9]*\.[0-9]*p0*\([0-9]\+\)$/\1/p')
+          if [ -z "$PATCH" ]; then
+            echo "::error::Failed to parse patch version from '$VERSION_TAG'"
+            exit 1
+          fi
+          echo "patch=$PATCH" >> "$GITHUB_OUTPUT"
+          echo "date=$(date +%Y/%m/%d)" >> "$GITHUB_OUTPUT"
+      - name: Build metamod (optimized)
+        run: make -j4 -C metamod CC_WIN="i686-w64-mingw32-g++" OS=windows OPT=opt win32 ${{ steps.ver.outputs.patch && format('META_VERSION={0} META_DATE={1}', steps.ver.outputs.patch, steps.ver.outputs.date) || '' }}
+      - name: Build trace_plugin (optimized)
+        run: make -j4 -C trace_plugin CC_WIN="i686-w64-mingw32-g++" OS=windows OPT=opt win32
+      - name: Build stub_plugin (optimized)
+        run: make -j4 -C stub_plugin CC_WIN="i686-w64-mingw32-g++" OS=windows OPT=opt win32
+      - name: Build wdmisc_plugin (optimized)
+        run: make -j4 -C wdmisc_plugin CC_WIN="i686-w64-mingw32-g++" OS=windows OPT=opt win32
+      - name: Verify Win32 DLL exports and imports
         run: |
-          :: The .sln and .vcxproj both live in metamod\.
-          :: working-directory is metamod-p so we invoke: msbuild metamod\metamod.sln
-          :: $(SolutionDir) = <ws>\metamod-p\metamod\ (folder containing the .sln)
-          :: OutDir = $(SolutionDir)$(Configuration)\ e.g. metamod-p\metamod\Release\
-          :: /v:normal so build errors are visible in the Actions log.
-          msbuild metamod\metamod.sln ^
-            /p:Configuration=${{ matrix.msbuild_config }} ^
-            /p:Platform=${{ matrix.msbuild_platform }} ^
-            /m ^
-            /v:normal
-
-          :: Show what MSBuild actually produced so path issues are visible.
-          echo --- Build output tree ---
-          dir /s /b metamod\${{ matrix.msbuild_config }}\* 2>nul || echo (directory not found)
-
-          :: Copy outputs into the staging folder.
-          :: Release/Fast: GenerateDebugInformation=false → no .pdb
-          :: Debug:        GenerateDebugInformation=true  → .pdb present
-          mkdir native_out 2>nul || ver>nul
-          if exist metamod\${{ matrix.msbuild_config }}\metamod.dll (
-            copy /y metamod\${{ matrix.msbuild_config }}\metamod.dll native_out\
-          ) else (
-            echo ERROR: metamod.dll not found at expected path
-            dir /s /b metamod\ 2>nul
-            exit /b 1
-          )
-          if exist metamod\${{ matrix.msbuild_config }}\metamod.pdb (
-            copy /y metamod\${{ matrix.msbuild_config }}\metamod.pdb native_out\
-          )
-
-      # -----------------------------------------------------------------------
-      # Artifacts
-      # -----------------------------------------------------------------------
-      - name: Upload binary (Native)
-        uses: actions/upload-artifact@v6
+          pip install pefile
+          python3 -u .github/scripts/check_dll.py \
+            metamod/opt.win32/metamod.dll \
+              GiveFnptrsToDll GetEntityAPI GetEntityAPI2 GetNewDLLFunctions \
+            -- \
+            trace_plugin/opt.win32/trace_mm.dll \
+              GiveFnptrsToDll Meta_Query Meta_Attach Meta_Detach \
+            -- \
+            stub_plugin/opt.win32/stub_mm.dll \
+              GiveFnptrsToDll Meta_Query Meta_Attach Meta_Detach \
+            -- \
+            wdmisc_plugin/opt.win32/wdmisc_mm.dll \
+              GiveFnptrsToDll Meta_Query Meta_Attach Meta_Detach
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
         with:
-          name: metamod-p-native-${{ matrix.os_short }}${{ matrix.artifact_suffix }}-${{ github.sha }}
-          path: metamod-p/native_out/*
-
-      - name: Upload debug symbols (Native / Linux)
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v6
-        with:
-          name: metamod-p-native-dbgsym-${{ matrix.os_short }}${{ matrix.artifact_suffix }}-${{ github.sha }}
-          path: metamod-p/native_out/**/*.dbg
-          if-no-files-found: ignore
-
-      - name: Upload debug symbols (Native / Windows)
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v6
-        with:
-          name: metamod-p-native-dbgsym-${{ matrix.os_short }}${{ matrix.artifact_suffix }}-${{ github.sha }}
-          path: metamod-p/native_out/**/*.pdb
-          if-no-files-found: ignore
+          name: windows-binaries
+          path: |
+            metamod/opt.win32/metamod.dll
+            trace_plugin/opt.win32/trace_mm.dll
+            stub_plugin/opt.win32/stub_mm.dll
+            wdmisc_plugin/opt.win32/wdmisc_mm.dll

@@ -1,5 +1,3 @@
-// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: http://www.viva64.com
 // vi: set ts=4 sw=4 :
 // vim: set tw=75 :
 
@@ -41,91 +39,96 @@
 #include "game_autodetect.h"			// me
 #include "support_meta.h"			// full_gamedir_path,
 
- // Search gamedir/dlls/*.dll for gamedlls
- //TODO: add META_DEBUG
-const char* DLLINTERNAL autodetect_gamedll(const gamedll_t* gamedll, const char* knownfn)
+
+// Search gamedir/dlls/*.dll for gamedlls
+//TODO: add META_DEBUG
+const char * DLLINTERNAL autodetect_gamedll(const gamedll_t *gamedll, const char *knownfn)
 {
 	static char buf[256];
-	char dllpath[256];
-	char fnpath[256];
-	DIR* dir;
-	dirent* ent;
-
+	// full_gamedir_path resolves through realpath, which writes up to
+	// PATH_MAX regardless of what the caller has room for.
+	char dllpath[PATH_MAX];
+	char fnpath[PATH_MAX];
+	DIR *dir;
+	struct dirent *ent;
+	unsigned int fn_len;
+	const unsigned int dlext_len = sizeof(PLATFORM_DLEXT) - 1;
+	const unsigned int metamod_len = sizeof("metamod") - 1;
+		
 	// Generate dllpath
 	safevoid_snprintf(buf, sizeof(buf), "%s/dlls", gamedll->gamedir);
-	if (!full_gamedir_path(buf, dllpath)) {
+	if(!full_gamedir_path(buf, dllpath)) {
 		//whine & return
 		META_WARNING("GameDLL-Autodetection: Directory '%s' doesn't exist.", buf);
-		return nullptr;
+		return(0);
 	}
-
+	
 	// Generate knownfn path
 	safevoid_snprintf(fnpath, sizeof(fnpath), "%s/%s", dllpath, knownfn);
-
+	
 	// Check if knownfn exists and is valid gamedll
-	if (is_gamedll(fnpath)) {
+	if(is_gamedll(fnpath)) {
 		// knownfn exists and is loadable gamedll, return 0.
-		return nullptr;
+		return(0);
 	}
-
+	
 	// Open directory
-	if (!((dir = opendir(dllpath)))) {
+	if(!(dir = opendir(dllpath))) {
 		//whine & return
 		META_WARNING("GameDLL-Autodetection: Couldn't open directory '%s'.", dllpath);
-		return nullptr;
+		return(0);
 	}
-
-	const size_t dlext_len = strlen(PLATFORM_DLEXT);
-	const size_t metamod_len = strlen("metamod");
-
-	while ((ent = readdir(dir)) != nullptr) {
-		const size_t fn_len = strlen(ent->d_name);
-		if (fn_len <= dlext_len) {
+	
+	while((ent = readdir(dir)) != 0) {
+		fn_len = strlen(ent->d_name);
+		
+		if(fn_len <= dlext_len) {
 			// Filename is too short
 			continue;
 		}
-
+		
 		// Compare end of filename with PLATFORM_DLEXT
-		if (!strcasematch(&ent->d_name[fn_len - dlext_len], PLATFORM_DLEXT)) {
+		if(!strcasematch(&ent->d_name[fn_len - dlext_len], PLATFORM_DLEXT)) {
 			// File isn't dll
 			continue;
 		}
-
+		
 		// Exclude all metamods
-		if (strncasematch(ent->d_name, "metamod", metamod_len)) {
+		if(strncasematch(ent->d_name, "metamod", metamod_len)) {
 			continue;
 		}
-
+		
 		// Exclude all bots
 		STRNCPY(buf, ent->d_name, sizeof(buf));
 		strlwr(buf);
-		if (strstr(buf, "bot.")) {
+		if(strstr(buf, "bot.")) {
 			continue;
 		}
 #ifdef __linux__
 		//bot_iX86.so, bot_amd64.so, bot_x86_64.so
-		if (strstr(buf, "bot_i") || strstr(buf, "bot_amd64.so") || strstr(buf, "bot_x86")) {
+		if(strstr(buf, "bot_i") || strstr(buf, "bot_amd64.so") || strstr(buf, "bot_x86")) {
 			continue;
 		}
-#endif
-
+#endif /* __linux__ */
+		
 		// Generate full path
 		safevoid_snprintf(fnpath, sizeof(fnpath), "%s/%s", dllpath, ent->d_name);
-
+		
 		// Check if dll is gamedll
-		if (is_gamedll(fnpath)) {
+		if(is_gamedll(fnpath)) {
 			META_DEBUG(8, ("is_gamedll(%s): ok.", fnpath));
 			//gamedll detected
 			STRNCPY(buf, ent->d_name, sizeof(buf));
 			closedir(dir);
-			return buf;
+			return(buf);
 		}
 		META_DEBUG(8, ("is_gamedll(%s): failed.", fnpath));
 	}
-
+	
 	//not found
 	META_WARNING("GameDLL-Autodetection: Couldn't find gamedll in '%s'.", dllpath);
 	closedir(dir);
-
-	return nullptr;
+	
+	return(0);
 }
+

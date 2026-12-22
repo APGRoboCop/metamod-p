@@ -39,8 +39,8 @@
 
 #include "comp_dep.h"
 
- // Flags for plugin to indicate when it can be be loaded/unloaded.
- // NOTE: order is crucial, as greater/less comparisons are made.
+// Flags for plugin to indicate when it can be be loaded/unloaded.
+// NOTE: order is crucial, as greater/less comparisons are made.
 typedef enum {
 	PT_NEVER = 0,
 	PT_STARTUP,			// should only be loaded/unloaded at initial hlds execution
@@ -66,13 +66,13 @@ typedef enum {
 
 // Information plugin provides about itself.
 typedef struct {
-	char* ifvers;				// meta_interface version
-	char* name;					// full name of plugin
-	char* version;				// version
-	char* date;					// date
-	char* author;				// author name/email
-	char* url;					// URL
-	char* logtag;				// log message prefix (unused right now)
+	char *ifvers;				// meta_interface version
+	char *name;					// full name of plugin
+	char *version;				// version
+	char *date;					// date
+	char *author;				// author name/email
+	char *url;					// URL
+	char *logtag;				// log message prefix (unused right now)
 	PLUG_LOADTIME loadable;		// when loadable
 	PLUG_LOADTIME unloadable;	// when unloadable
 } plugin_info_t;

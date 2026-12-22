@@ -1,5 +1,3 @@
-// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: http://www.viva64.com
 // vi: set ts=4 sw=4 :
 // vim: set tw=75 :
 
@@ -13,9 +11,9 @@
 /***
 *
 *	Copyright (c) 1999, 2000 Valve LLC. All rights reserved.
-*
-*	This product contains software technology licensed from Id
-*	Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+*	
+*	This product contains software technology licensed from Id 
+*	Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc. 
 *	All Rights Reserved.
 *
 *   Use, distribution, and modification of this source code and/or resulting
@@ -35,83 +33,93 @@
 #include <extdll.h>
 #include "sdk_util.h"
 
-#include <algorithm>
-#include <cstring>			// for strncpy(), etc
+#include <string.h>			// for strncpy(), etc
 
 #include "osdep.h"			// win32 vsnprintf, etc
 
-const char* DLLINTERNAL META_UTIL_VarArgs(const char* format, ...)
+const char * DLLINTERNAL META_UTIL_VarArgs(const char *format, ...)
 {
 	va_list argptr;
 	static char string[4096];
-
+	
 	va_start(argptr, format);
 	safevoid_vsnprintf(string, sizeof(string), format, argptr);
 	va_end(argptr);
 
-	return string;
+	return(string);
 }
 
-short DLLINTERNAL FixedSigned16(const float value, const float scale)
+short DLLINTERNAL FixedSigned16(float value, float scale)
 {
-	int output = static_cast<int>(value * scale);
-
-	output = std::min(output, 32767);
-	output = std::max(output, -32768);
-
-	return static_cast<short>(output);
+	int output;
+	
+	output = (int)(value * scale);
+	
+	if(output > 32767)
+		output = 32767;
+	
+	if(output < -32768)
+		output = -32768;
+	
+	return((short)output);
 }
 
-unsigned short DLLINTERNAL FixedUnsigned16(const float value, const float scale)
+unsigned short DLLINTERNAL FixedUnsigned16(float value, float scale)
 {
-	int output = static_cast<int>(value * scale);
+	int output;
+	
+	output = (int)(value * scale);
+	if(output < 0)
+		output = 0;
+	if(output > 0xFFFF)
+		output = 0xFFFF;
 
-	output = std::max(output, 0);
-	output = std::min(output, 0xFFFF);
-
-	return static_cast<unsigned short>(output);
+	return((unsigned short)output);
 }
 
-void DLLINTERNAL META_UTIL_HudMessage(edict_t* pEntity, const hudtextparms_t& textparms, const char* pMessage)
+
+void DLLINTERNAL META_UTIL_HudMessage(edict_t *pEntity, const hudtextparms_t &textparms, const char *pMessage)
 {
-	if (fast_FNullEnt(pEntity) || pEntity->free)
+	if(fast_FNullEnt(pEntity) || pEntity->free)
 		return;
 
-	MESSAGE_BEGIN(MSG_ONE, SVC_TEMPENTITY, nullptr, pEntity);
-	WRITE_BYTE(TE_TEXTMESSAGE);
-	WRITE_BYTE(textparms.channel & 0xFF);
+	MESSAGE_BEGIN( MSG_ONE, SVC_TEMPENTITY, NULL, pEntity );
+		WRITE_BYTE( TE_TEXTMESSAGE );
+		WRITE_BYTE( textparms.channel & 0xFF );
 
-	WRITE_SHORT(FixedSigned16(textparms.x, 1 << 13));
-	WRITE_SHORT(FixedSigned16(textparms.y, 1 << 13));
-	WRITE_BYTE(textparms.effect);
+		WRITE_SHORT( FixedSigned16( textparms.x, 1<<13 ) );
+		WRITE_SHORT( FixedSigned16( textparms.y, 1<<13 ) );
+		WRITE_BYTE( textparms.effect );
 
-	WRITE_BYTE(textparms.r1);
-	WRITE_BYTE(textparms.g1);
-	WRITE_BYTE(textparms.b1);
-	WRITE_BYTE(textparms.a1);
+		WRITE_BYTE( textparms.r1 );
+		WRITE_BYTE( textparms.g1 );
+		WRITE_BYTE( textparms.b1 );
+		WRITE_BYTE( textparms.a1 );
 
-	WRITE_BYTE(textparms.r2);
-	WRITE_BYTE(textparms.g2);
-	WRITE_BYTE(textparms.b2);
-	WRITE_BYTE(textparms.a2);
+		WRITE_BYTE( textparms.r2 );
+		WRITE_BYTE( textparms.g2 );
+		WRITE_BYTE( textparms.b2 );
+		WRITE_BYTE( textparms.a2 );
 
-	WRITE_SHORT(FixedUnsigned16(textparms.fadeinTime, 1 << 8));
-	WRITE_SHORT(FixedUnsigned16(textparms.fadeoutTime, 1 << 8));
-	WRITE_SHORT(FixedUnsigned16(textparms.holdTime, 1 << 8));
+		WRITE_SHORT( FixedUnsigned16( textparms.fadeinTime, 1<<8 ) );
+		WRITE_SHORT( FixedUnsigned16( textparms.fadeoutTime, 1<<8 ) );
+		WRITE_SHORT( FixedUnsigned16( textparms.holdTime, 1<<8 ) );
 
-	if (textparms.effect == 2)
-		WRITE_SHORT(FixedUnsigned16(textparms.fxTime, 1 << 8));
-
-	if (strlen(pMessage) < 512)
-	{
-		WRITE_STRING(pMessage);
-	}
-	else
-	{
-		char tmp[512];
-		strncpy(tmp, pMessage, 511);
-		tmp[511] = 0;
-		WRITE_STRING(tmp);
-	}
+		if(textparms.effect == 2)
+			WRITE_SHORT( FixedUnsigned16( textparms.fxTime, 1<<8 ) );
+		
+		if(strlen( pMessage ) < 512)
+		{
+			WRITE_STRING( pMessage );
+		}
+		else
+		{
+			char tmp[512];
+			strncpy( tmp, pMessage, 511 );
+			tmp[511] = 0;
+			WRITE_STRING( tmp );
+		}
 	MESSAGE_END();
 }
+
+

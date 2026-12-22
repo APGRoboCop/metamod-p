@@ -165,7 +165,7 @@ typedef struct enginefuncs_s
 	const char*	(*pfnCVarGetString)			(const char *szVarName);
 	void		(*pfnCVarSetFloat)			(const char *szVarName, float flValue);
 	void		(*pfnCVarSetString)			(const char *szVarName, const char *szValue);
-	void		(*pfnAlertMessage)			(ALERT_TYPE atype, const char *szFmt, ...);
+	void		(*pfnAlertMessage)			(ALERT_TYPE atype, char *szFmt, ...);
 #ifdef HLSDK_3_2_OLD_EIFACE
 	void		(*pfnEngineFprintf)			(FILE *pfile, char *szFmt, ...);
 	void*		(*pfnPvAllocEntPrivateData)	(edict_t *pEdict, long cb);
@@ -314,6 +314,9 @@ typedef struct enginefuncs_s
 	// Added 2009/06/19 (no SDK update):
 	int 		(*pfnEngCheckParm)			(const char *pchCmdLineToken, char **pchNextVal);
 
+	// Added 2024/08/21 (HL25 SDK update):
+	edict_t*	(*pfnPEntityOfEntIndexAllEntities)	(int iEntIndex);
+
 #ifdef __METAMOD_BUILD__
 	//extra (future updates)
 	void * extra_functions[16];
@@ -424,7 +427,7 @@ typedef enum _fieldtypes
 #ifndef offsetof
 #define offsetof(s,m)	(size_t)&(((s *)0)->m)
 #endif
-#endif
+#endif /* !__linux__ */
 
 #define _FIELD(type,name,fieldtype,count,flags)		{ fieldtype, #name, offsetof(type, name), count, flags }
 #define DEFINE_FIELD(type,name,fieldtype)			_FIELD(type, name, fieldtype, 1, 0)
@@ -515,7 +518,7 @@ typedef struct
 	void			(*pfnSetupVisibility)( struct edict_s *pViewEntity, struct edict_s *pClient, unsigned char **pvs, unsigned char **pas );
 	void			(*pfnUpdateClientData) ( const struct edict_s *ent, int sendweapons, struct clientdata_s *cd );
 	int				(*pfnAddToFullPack)( struct entity_state_s *state, int e, edict_t *ent, edict_t *host, int hostflags, int player, unsigned char *pSet );
-	void			(*pfnCreateBaseline) ( int player, int eindex, struct entity_state_s *baseline, struct edict_s *entity, int playermodelindex, const Vector& player_mins, const Vector& player_maxs );
+	void			(*pfnCreateBaseline) ( int player, int eindex, struct entity_state_s *baseline, struct edict_s *entity, int playermodelindex, vec3_t player_mins, vec3_t player_maxs );
 	void			(*pfnRegisterEncoders)	( void );
 	int				(*pfnGetWeaponData)		( struct edict_s *player, struct weapon_data_s *info );
 

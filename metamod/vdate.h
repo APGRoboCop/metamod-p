@@ -39,8 +39,7 @@
 
 #include "comp_dep.h"
 
-extern const char* const COMPILE_TIME DLLHIDDEN;
-extern const char* const COMPILE_TZONE DLLHIDDEN;
-extern const char* const vstring DLLHIDDEN;
+extern char const *COMPILE_TIME DLLHIDDEN;
+extern char const *COMPILE_TZONE DLLHIDDEN;
 
 #endif /* VDATE_H */

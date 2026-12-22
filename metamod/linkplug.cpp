@@ -1,5 +1,3 @@
-// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: http://www.viva64.com
 // vi: set ts=4 sw=4 :
 // vim: set tw=75 :
 
@@ -40,6 +38,5 @@
 
 #include "linkent.h"	// LINK_ENTITY_TO_PLUGIN
 
- // Entity lists for plugins 
-LINK_ENTITY_TO_PLUGIN(adminmod_timer, "adminmod");		//Metamod-R removed AdminMod support and this is required
-											//to prevent crashes in both old and new AdminMod versions. [APG]RoboCop[CL]
+// Entity lists for plugins
+LINK_ENTITY_TO_PLUGIN(adminmod_timer, "adminmod");

@@ -37,14 +37,12 @@
 #ifndef COMMANDS_META_H
 #define COMMANDS_META_H
 
-#include <cstdint>
-
 #include "types_meta.h"			// mBOOL
 #include "comp_dep.h"
 
- // Flags to use for meta_cmd_doplug(), to operate on existing plugins; note
- // "load" operates on a non-existing plugin thus isn't included here.
-typedef enum : std::uint8_t {
+// Flags to use for meta_cmd_doplug(), to operate on existing plugins; note
+// "load" operates on a non-existing plugin thus isn't included here.
+typedef enum {
 	PC_NULL = 0,
 	PC_PAUSE,		// pause the plugin
 	PC_UNPAUSE,		// unpause the plugin
@@ -59,27 +57,30 @@ typedef enum : std::uint8_t {
 
 void DLLINTERNAL meta_register_cmdcvar();
 
-void DLLHIDDEN svr_meta(); // only hidden because called from outside!
+void DLLHIDDEN svr_meta(void); // only hidden because called from outside!
 
-void DLLINTERNAL cmd_meta_usage();
-void DLLINTERNAL cmd_meta_version();
-void DLLINTERNAL cmd_meta_gpl();
+typedef void (DLLINTERNAL_NOVIS *meta_print_func_t)(const char *fmt, ...);
+void DLLINTERNAL print_version(meta_print_func_t print);
 
-void DLLINTERNAL cmd_meta_game();
-void DLLINTERNAL cmd_meta_refresh();
-void DLLINTERNAL cmd_meta_load();
+void DLLINTERNAL cmd_meta_usage(void);
+void DLLINTERNAL cmd_meta_version(void);
+void DLLINTERNAL cmd_meta_gpl(void);
 
-void DLLINTERNAL cmd_meta_pluginlist();
-void DLLINTERNAL cmd_meta_cmdlist();
-void DLLINTERNAL cmd_meta_cvarlist();
-void DLLINTERNAL cmd_meta_config();
+void DLLINTERNAL cmd_meta_game(void);
+void DLLINTERNAL cmd_meta_refresh(void);
+void DLLINTERNAL cmd_meta_load(void);
+
+void DLLINTERNAL cmd_meta_pluginlist(void);
+void DLLINTERNAL cmd_meta_cmdlist(void);
+void DLLINTERNAL cmd_meta_cvarlist(void);
+void DLLINTERNAL cmd_meta_config(void);
 
 void DLLINTERNAL cmd_doplug(PLUG_CMD pcmd);
 
-void DLLINTERNAL client_meta(edict_t* pEntity);
-void DLLINTERNAL client_meta_usage(edict_t* pEntity);
-void DLLINTERNAL client_meta_version(edict_t* pEntity);
-void DLLINTERNAL client_meta_pluginlist(edict_t* pEntity);
-void DLLINTERNAL client_meta_aybabtu(edict_t* pEntity);
+void DLLINTERNAL client_meta(edict_t *pEntity);
+void DLLINTERNAL client_meta_usage(edict_t *pEntity);
+void DLLINTERNAL client_meta_version(edict_t *pEntity);
+void DLLINTERNAL client_meta_pluginlist(edict_t *pEntity);
+void DLLINTERNAL client_meta_aybabtu(edict_t *pEntity);
 
 #endif /* COMMANDS_META_H */

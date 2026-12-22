@@ -35,34 +35,36 @@
 
 #include "comp_dep.h"
 
- //new/delete operators with malloc/free to remove need for libstdc++
+//new/delete operators with malloc/free to remove need for libstdc++
 
 class class_metamod_new {
 public:
 	// Construction
-	class_metamod_new() = default;
-
+	class_metamod_new(void) { };
+	
 	// Operators
-	void* operator new(const size_t size) {
-		if (size == 0)
-			return calloc(1, 1);
-		return calloc(1, size);
+	// These return NULL on failure, so they have to be declared throw();
+	// otherwise compiler may assume non-NULL and drop callers' checks.
+	inline void * operator new(size_t size) throw() {
+		if(size==0)
+			return(calloc(1, 1));
+		return(calloc(1, size));
 	}
-
-	void* operator new[](const size_t size) {
-		if (size == 0)
-			return calloc(1, 1);
-		return calloc(1, size);
+	
+	inline void * operator new[](size_t size) throw() {
+		if(size==0)
+			return(calloc(1, 1));
+		return(calloc(1, size));
 	}
-
-	void operator delete(void* ptr) {
-		//if(ptr)
-		free(ptr);
+	
+	inline void operator delete(void *ptr) {
+		if(ptr)
+			free(ptr); 
 	}
-
-	void operator delete[](void* ptr) {
-		//if(ptr)
-		free(ptr);
+	
+	inline void operator delete[](void *ptr) {
+		if(ptr)
+			free(ptr); 
 	}
 };
 

@@ -42,52 +42,91 @@
 #include "plinfo.h"			// plid_t, etc
 #include "new_baseclass.h"
 
- // Max number of plugins we can manage.  This is an arbitrary, fixed number,
- // for convenience.  It would probably be better to dynamically grow the
- // list as needed, but we do this for now.
-constexpr int MAX_PLUGINS = 50;
+// Max number of plugins we can manage.  This is an arbitrary, fixed number,
+// for convenience.  It would probably be better to dynamically grow the
+// list as needed, but we do this for now.
+#define MAX_PLUGINS 50
 // Width required to printf above MAX, for show() functions.
-constexpr int WIDTH_MAX_PLUGINS = 2;
+#define WIDTH_MAX_PLUGINS	2
+
+// Pre-filtered plugin list for a single API group + phase combination.
+// Contains only running plugins that have a non-NULL table for that group.
+struct api_plugin_list_t {
+	int count;
+	MPlugin **plugs;
+};
+
+// Set by rebuild_hook_lists() to signal main_hook_function that cached
+// pointers are stale and need to be refreshed.
+extern mBOOL DLLHIDDEN hook_list_tables_updated;
 
 // A list of plugins.
 class MPluginList : public class_metamod_new {
-public:
+	public:
 	// data:
-	MPlugin plist[MAX_PLUGINS];			// array of plugins
-	int size;					// size of list, ie MAX_PLUGINS
-	int endlist;					// index of last used entry
-	char inifile[PATH_MAX];				// full pathname
+		api_plugin_list_t hook_lists[3][2];		// pre-filtered per-api [pre,post] plugin arrays
+		MPlugin **hook_list_data;			// backing allocation for hook_lists plugs pointers
+		int size;					// size of list, ie MAX_PLUGINS
+		int endlist;					// index of last used entry
+		MPlugin plist[MAX_PLUGINS];			// array of plugins
+		char inifile[PATH_MAX];				// full pathname
 
-// constructor:
-	MPluginList(const char* ifile) DLLINTERNAL;
+		inline DLLINTERNAL const api_plugin_list_t * get_hook_list(enum_api_t api) {
+			return(&hook_lists[api][0]);
+		}
+		inline DLLINTERNAL const api_plugin_list_t * get_hook_post_list(enum_api_t api) {
+			return(&hook_lists[api][1]);
+		}
+		inline DLLINTERNAL int find_plugin_after_rebuild(
+			enum_api_t api, mBOOL post, MPlugin *current_plugin,
+			int &out_count, MPlugin * const * &out_plugs)
+		{
+			const api_plugin_list_t *list = &hook_lists[api][post ? 1 : 0];
+			out_plugs = list->plugs;
+			out_count = list->count;
+			for(int j = 0; j < out_count; j++) {
+				if(out_plugs[j] == current_plugin)
+					return j;
+				if(out_plugs[j] > current_plugin)
+					return j - 1;
+			}
+			return out_count - 1;
+		}
+
+	// constructor/destructor:
+		MPluginList(const char *ifile) DLLINTERNAL;
+		// Not DLLINTERNAL: __cxa_atexit calls a static object's destructor
+		// as plain cdecl, where regparm would look for `this` in a register.
+		~MPluginList(void);
 
 	// functions:
-	void DLLINTERNAL reset_plugin(MPlugin* pl_find) const;
-	MPlugin* DLLINTERNAL find(int pindex);			// find by index
-	MPlugin* DLLINTERNAL find(const char* findpath); 	// find by pathname
-	MPlugin* DLLINTERNAL find(plid_t id);			// find by plid_t
-	MPlugin* DLLINTERNAL find(DLHANDLE handle);		// find by handle
-	MPlugin* DLLINTERNAL find_memloc(void* memptr);	// find by memory location
-	MPlugin* DLLINTERNAL find_match(const char* prefix);	// find by partial prefix match
-	MPlugin* DLLINTERNAL find_match(const MPlugin* pmatch);	// find by platform_match()
-	MPlugin* DLLINTERNAL add(const MPlugin* padd);
+		void DLLINTERNAL reset_plugin(MPlugin *pl_find);
+		MPlugin * DLLINTERNAL find(int pindex);			// find by index
+		MPlugin * DLLINTERNAL find(const char *findpath); 	// find by pathname
+		MPlugin * DLLINTERNAL find(plid_t id);			// find by plid_t
+		MPlugin * DLLINTERNAL find(DLHANDLE handle);		// find by handle
+		MPlugin * DLLINTERNAL find_memloc(void *memptr);	// find by memory location
+		MPlugin * DLLINTERNAL find_match(const char *prefix);	// find by partial prefix match
+		MPlugin * DLLINTERNAL find_match(MPlugin *pmatch);	// find by platform_match()
+		MPlugin * DLLINTERNAL add(MPlugin *padd);
+				
+		mBOOL DLLINTERNAL found_child_plugins(int source_index);
+		void DLLINTERNAL clear_source_plugin_index(int source_index);
+		void DLLINTERNAL trim_list(void);
+				
+		mBOOL DLLINTERNAL ini_startup(void);			// read inifile at startup
+		mBOOL DLLINTERNAL ini_refresh(void);			// re-read inifile
+		mBOOL DLLINTERNAL cmd_addload(const char *args);	// load from console command
+		MPlugin * DLLINTERNAL plugin_addload(plid_t plid, const char *fname, PLUG_LOADTIME now); //load from plugin
 
-	mBOOL DLLINTERNAL found_child_plugins(int source_index) const;
-	void DLLINTERNAL clear_source_plugin_index(int source_index);
-	void DLLINTERNAL trim_list();
-
-	mBOOL DLLINTERNAL ini_startup();			// read inifile at startup
-	mBOOL DLLINTERNAL ini_refresh();			// re-read inifile
-	mBOOL DLLINTERNAL cmd_addload(const char* args);	// load from console command
-	MPlugin* DLLINTERNAL plugin_addload(plid_t plid, const char* fname, PLUG_LOADTIME now); //load from plugin
-
-	mBOOL DLLINTERNAL load();				// load the list, at startup
-	mBOOL DLLINTERNAL refresh(PLUG_LOADTIME now);		// update from re-read inifile
-	void DLLINTERNAL unpause_all();			// unpause any paused plugins
-	void DLLINTERNAL retry_all(PLUG_LOADTIME now);		// retry any pending plugin actions
-	void DLLINTERNAL show(int source_index) const;		// list plugins to console
-	void DLLINTERNAL show() const { show(-1); } // list plugins to console
-	void DLLINTERNAL show_client(edict_t* pEntity) const;		// list plugins to player client
+		mBOOL DLLINTERNAL load(void);				// load the list, at startup
+		mBOOL DLLINTERNAL refresh(PLUG_LOADTIME now);		// update from re-read inifile
+		void DLLINTERNAL rebuild_hook_lists(void);
+		void DLLINTERNAL unpause_all(void);			// unpause any paused plugins
+		void DLLINTERNAL retry_all(PLUG_LOADTIME now);		// retry any pending plugin actions
+		void DLLINTERNAL show(int source_index);		// list plugins to console
+		void DLLINTERNAL show(void) { show(-1); };		// list plugins to console
+		void DLLINTERNAL show_client(edict_t *pEntity);		// list plugins to player client
 };
 
 #endif /* MLIST_H */

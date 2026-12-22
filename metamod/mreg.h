@@ -41,10 +41,10 @@
 #include "comp_dep.h"		//
 #include "new_baseclass.h"
 
- // Number of entries to add to reglists when they need to grow.  Typically
- // more cvars than commands, so we grow them at different increments.
-constexpr int REG_CMD_GROWSIZE = 32;
-constexpr int REG_CVAR_GROWSIZE = 64;
+// Number of entries to add to reglists when they need to grow.  Typically
+// more cvars than commands, so we grow them at different increments.
+#define REG_CMD_GROWSIZE	32
+#define REG_CVAR_GROWSIZE	64
 
 // Width required to printf a Reg*List index number, for show() functions.
 // This used to correspond to the number of digits in MAX_REG, which was a
@@ -53,13 +53,13 @@ constexpr int REG_CVAR_GROWSIZE = 64;
 // the moment, it reflects what one might normally expect to be the max
 // width needed to print an index number; 4 allows 9999 (which is a damn
 // lot, if you ask me).
-constexpr int WIDTH_MAX_REG = 4;
+#define WIDTH_MAX_REG	4
 
 // Max number of registered user msgs we can manage.
-constexpr int MAX_REG_MSGS = 256;
+#define MAX_REG_MSGS	256
 
 // Max number of clients on server
-constexpr int MAX_CLIENTS_CONNECTED = 32;
+#define MAX_CLIENTS_CONNECTED 32
 
 // Flags to indicate if given cvar or func is part of a loaded plugin.
 typedef enum {
@@ -68,120 +68,142 @@ typedef enum {
 } REG_STATUS;
 
 // Pointer to function registered by AddServerCommand.
-typedef void (*REG_CMD_FN) ();
+typedef void (*REG_CMD_FN) (void);
+
 
 // An individual registered function/command.
 class MRegCmd : public class_metamod_new {
 	friend class MRegCmdList;
-private:
+	private:
 	// data:
-	int index;			// 1-based
-public:
-	char* name;			// space is malloc'd
-	REG_CMD_FN pfnCmd;		// pointer to the function
-	int plugid;			// index id of corresponding plugin
-	REG_STATUS status;		// whether corresponding plugin is loaded
-// functions:
-	void DLLINTERNAL init(int idx);	// init values, as not using constructors
-	mBOOL DLLINTERNAL call();	// try to call the function
+		int index;			// 1-based
+	public:
+		char *name;			// space is malloc'd
+		REG_CMD_FN pfnCmd;		// pointer to the function
+		int plugid;			// index id of corresponding plugin
+		REG_STATUS status;		// whether corresponding plugin is loaded
+	// functions:
+		void DLLINTERNAL init(int idx);	// init values, as not using constructors
+		mBOOL DLLINTERNAL call(void);	// try to call the function
 };
+
 
 // A list of registered commands.
 class MRegCmdList : public class_metamod_new {
-public:
-	~MRegCmdList() DLLINTERNAL;
-private:
+	private:
 	// data:
-	MRegCmd* mlist;			// malloc'd array of registered commands
-	int size;			// current size of list
-	int endlist;			// index of last used entry
-	// Private; to satisfy -Weffc++ "has pointer data members but does
-	// not override" copy/assignment constructor.
-	void operator=(const MRegCmdList& src) = delete;
-	MRegCmdList(const MRegCmdList& src) = delete;
+		MRegCmd *mlist;			// malloc'd array of registered commands
+		int size;			// current size of list
+		int endlist;			// index of last used entry
+		// Private; to satisfy -Weffc++ "has pointer data members but does
+		// not override" copy/assignment constructor.
+		void operator=(const MRegCmdList &src);
+		MRegCmdList(const MRegCmdList &src);
 
-public:
+	public:
 	// constructor:
-	MRegCmdList() DLLINTERNAL;
+		MRegCmdList(void) DLLINTERNAL;
+#ifdef UNITTESTS
+		~MRegCmdList(void) { if(mlist) { for(int i=0;i<endlist;i++) if(mlist[i].name) free(mlist[i].name); free(mlist); } }
+#endif
 
 	// functions:
-	MRegCmd* DLLINTERNAL find(const char* findname) const;	// find by MRegCmd->name
-	MRegCmd* DLLINTERNAL add(const char* addname);
-	void DLLINTERNAL disable(int plugin_id) const;		// change status to Invalid
-	void DLLINTERNAL show() const;			// list all funcs to console
-	void DLLINTERNAL show(int plugin_id) const;		// list given plugin's funcs to console
+		MRegCmd * DLLINTERNAL find(const char *findname);	// find by MRegCmd->name
+		MRegCmd * DLLINTERNAL add(const char *addname);
+		void DLLINTERNAL disable(int plugin_id);		// change status to Invalid
+		void DLLINTERNAL show(void);			// list all funcs to console
+		void DLLINTERNAL show(int plugin_id);		// list given plugin's funcs to console
 };
+
+
 
 // An individual registered cvar.
 class MRegCvar : public class_metamod_new {
 	friend class MRegCvarList;
-private:
+	private:
 	// data:
-	int index;				// 1-based
-public:
-	cvar_t* data;				// actual cvar structure, malloc'd
-	int plugid;				// index id of corresponding plugin
-	REG_STATUS status;			// whether corresponding plugin is loaded
-// functions:
-	void DLLINTERNAL init(int idx);		// init values, as not using constructors
-	mBOOL DLLINTERNAL set(const cvar_t* src) const;
+		int index;				// 1-based
+	public:
+		cvar_t *data;				// actual cvar structure, malloc'd
+		int plugid;				// index id of corresponding plugin
+		REG_STATUS status;			// whether corresponding plugin is loaded
+	// functions:
+		void DLLINTERNAL init(int idx);		// init values, as not using constructors
+		mBOOL DLLINTERNAL set(cvar_t *src);
 };
+
 
 // A list of registered cvars.
 class MRegCvarList : public class_metamod_new {
-public:
-	~MRegCvarList() DLLINTERNAL;
-private:
+	private:
 	// data:
-	MRegCvar* vlist;		// malloc'd array of registered cvars
-	int size;			// size of list, ie MAX_REG_CVARS
-	int endlist;			// index of last used entry
-	// Private; to satisfy -Weffc++ "has pointer data members but does
-	// not override" copy/assignment constructor.
-	void operator=(const MRegCvarList& src) = delete;
-	MRegCvarList(const MRegCvarList& src) = delete;
+		MRegCvar *vlist;		// malloc'd array of registered cvars
+		int size;			// size of list, ie MAX_REG_CVARS
+		int endlist;			// index of last used entry
+		// Private; to satisfy -Weffc++ "has pointer data members but does
+		// not override" copy/assignment constructor.
+		void operator=(const MRegCvarList &src);
+		MRegCvarList(const MRegCvarList &src);
 
-public:
+	public:
 	// constructor:
-	MRegCvarList() DLLINTERNAL;
+		MRegCvarList(void) DLLINTERNAL;
+#ifdef UNITTESTS
+		~MRegCvarList(void) {
+			if(vlist) {
+				for(int i = 0; i < endlist; i++)
+					if(vlist[i].data) {
+						if(vlist[i].data->string) free(vlist[i].data->string);
+						if(vlist[i].data->name) free(vlist[i].data->name);
+						free(vlist[i].data);
+					}
+				free(vlist);
+			}
+		}
+		MRegCvar *test_vlist(void) { return vlist; }
+		int test_endlist(void) { return endlist; }
+#endif
 
 	// functions:
-	MRegCvar* DLLINTERNAL add(const char* addname);
-	MRegCvar* DLLINTERNAL find(const char* findname) const;	// find by MRegCvar->data.name
-	void DLLINTERNAL disable(int plugin_id) const;		// change status to Invalid
-	void DLLINTERNAL show() const;			// list all cvars to console
-	void DLLINTERNAL show(int plugin_id) const;		// list given plugin's cvars to console
+		MRegCvar * DLLINTERNAL add(const char *addname);
+		MRegCvar * DLLINTERNAL find(const char *findname);	// find by MRegCvar->data.name
+		void DLLINTERNAL disable(int plugin_id);		// change status to Invalid
+		void DLLINTERNAL show(void);			// list all cvars to console
+		void DLLINTERNAL show(int plugin_id);		// list given plugin's cvars to console
 };
+
+
 
 // An individual registered user msg, from gamedll.
 class MRegMsg : public class_metamod_new {
 	friend class MRegMsgList;
-private:
+	private:
 	// data:
-	int index;				// 1-based
-public:
-	const char* name;		// name, assumed constant string in gamedll
-	int msgid;				// msgid, assigned by engine
-	int size;				// size, if given by gamedll
+		int index;				// 1-based
+	public:
+		const char *name;		// name, assumed constant string in gamedll
+		int msgid;				// msgid, assigned by engine
+		int size;				// size, if given by gamedll
 };
+
 
 // A list of registered user msgs.
 class MRegMsgList : public class_metamod_new {
-private:
+	private:
 	// data:
-	MRegMsg mlist[MAX_REG_MSGS];	// array of registered msgs
-	int size;						// size of list, ie MAX_REG_MSGS
-	int endlist;					// index of last used entry
+		MRegMsg mlist[MAX_REG_MSGS];	// array of registered msgs
+		int size;						// size of list, ie MAX_REG_MSGS
+		int endlist;					// index of last used entry
 
-public:
+	public:
 	// constructor:
-	MRegMsgList() DLLINTERNAL;
+		MRegMsgList(void) DLLINTERNAL;
 
 	// functions:
-	MRegMsg* DLLINTERNAL add(const char* addname, int addmsgid, int addsize);
-	MRegMsg* DLLINTERNAL find(const char* findname);
-	MRegMsg* DLLINTERNAL find(int findmsgid);
-	void DLLINTERNAL show() const;						// list all msgs to console
+		MRegMsg * DLLINTERNAL add(const char *addname, int addmsgid, int addsize);
+		MRegMsg * DLLINTERNAL find(const char *findname);
+		MRegMsg * DLLINTERNAL find(int findmsgid);
+		void DLLINTERNAL show(void);						// list all msgs to console
 };
 
 #endif /* MREG_H */

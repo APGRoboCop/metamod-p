@@ -1,5 +1,3 @@
-// This is an open source non-commercial project. Dear PVS-Studio, please check it.
-// PVS-Studio Static Code Analyzer for C, C++, C#, and Java: http://www.viva64.com
 /*
  * Copyright (c) 2004-2006 Jussi Kivilinna
  *
@@ -72,8 +70,8 @@ static void signal_handler_sigsegv(int) {
 	longjmp(signal_jmp_buf, 1);
 }
 
-#define invalid_elf_ptr(x) (((unsigned long)&(x)) > file_end - 1)
-#define invalid_elf_offset(x) (((unsigned long)(x)) > filesize - 1)
+#define invalid_elf_ptr(x) (((unsigned long)&(x)) > file_end)
+#define invalid_elf_offset(x) (((unsigned long)(x)) > filesize)
 #define elf_error_exit() \
 	do { \
 		sigaction(SIGSEGV, &oldaction, 0); \
@@ -87,17 +85,17 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 	// So this is simple workaround.
 	static struct sigaction action;
 	static struct sigaction oldaction;
-	static ElfW(Ehdr)  * ehdr = nullptr;
-	static ElfW(Shdr)  * shdr = nullptr;
-	static ElfW(Sym)   * symtab = nullptr;
-	static char        * strtab = nullptr;
-	static FILE        * pf = nullptr;
+	static ElfW(Ehdr)  * ehdr = 0;
+	static ElfW(Shdr)  * shdr = 0;
+	static ElfW(Sym)   * symtab = 0;
+	static char        * strtab = 0;
+	static FILE        * pf = 0;
 	static unsigned long filesize = 0;
 	static unsigned long strtab_size = 0;
 	static unsigned long nsyms = 0;
 	static unsigned long i = 0;
 	static unsigned long file_end = 0;
-	static char        * funcname = nullptr;
+	static char        * funcname = 0;
 	static int           has_GiveFnptrsToDll = 0;
 	static int           has_GetEntityAPI2 = 0;
 	static int           has_GetEntityAPI = 0;
@@ -105,34 +103,27 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 	ehdr = 0;
 	shdr = 0;
 	symtab = 0;
-	strtab = nullptr;
-	pf = nullptr;
+	strtab = 0;
+	pf = 0;
 	filesize = 0;
 	file_end = 0;
 	strtab_size = 0;
 	nsyms = 0;
 	i = 0;
-	funcname = nullptr;
+	funcname = 0;
 	has_GiveFnptrsToDll = 0;
 	has_GetEntityAPI2 = 0;
 	has_GetEntityAPI = 0;
 	
 	// Try open file and get filesize
-	if ((pf = fopen(filename, "rb"))) {
+	if((pf = fopen(filename, "rb"))) {
 		fseek(pf, 0, SEEK_END);
-		long file_size_signed = ftell(pf);
-		if (file_size_signed == -1L) {
-			META_DEBUG(3, ("is_gamedll(%s): Failed, ftell() returned -1.", filename));
-			fclose(pf);
-			return mFALSE;
-		}
-		filesize = static_cast<unsigned long>(file_size_signed);
+		filesize = ftell(pf);
 		fseek(pf, 0, SEEK_SET);
-	}
-	else {
+	} else {
 		META_DEBUG(3, ("is_gamedll(%s): Failed, cannot fopen() file.", filename));
-
-		return mFALSE;
+				
+		return(mFALSE);
 	}
 	
 	// Check that filesize is atleast size of ELF header!
@@ -144,7 +135,7 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 #endif
 		fclose(pf);
 		
-		return mFALSE;
+		return(mFALSE);
 	}
 	
 	// mmap library for easy reading
@@ -158,30 +149,30 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 	if(!ehdr || (void*)ehdr==(void*)-1) {
 		META_DEBUG(3, ("is_gamedll(%s): Failed, mmap() [0x%x]", filename, ehdr));
 		
-		return mFALSE;
+		return(mFALSE);
 	}
 	
 	//In case that ELF file is incomplete (because bad upload etc), we protect memory-mapping access with signal-handler
-	if (!setjmp(signal_jmp_buf)) {
+	if(!setjmp(signal_jmp_buf)) {
 		memset(&action, 0, sizeof(struct sigaction));
 		memset(&oldaction, 0, sizeof(struct sigaction));
-
+		
 		// Not returning from signal, set SIGSEGV handler.
 		action.sa_handler = signal_handler_sigsegv;
-		action.sa_flags = static_cast<int>(SA_RESETHAND | SA_NODEFER); // Explicit cast to int - [APG]RoboCop[CL]
+		action.sa_flags = SA_RESETHAND | SA_NODEFER;
 		sigemptyset(&action.sa_mask);
 		sigaction(SIGSEGV, &action, &oldaction);
 	} else {
 		// Reset signal handler.
 		sigaction(SIGSEGV, &oldaction, 0);
-
-		META_DEBUG(3, ("is_gamedll(%s): Failed, signal SIGSEGV.", filename));
-
-		munmap(ehdr, filesize);
-
-		return mFALSE;
-	}
 		
+		META_DEBUG(3, ("is_gamedll(%s): Failed, signal SIGSEGV.", filename));
+				
+		munmap(ehdr, filesize);
+		
+		return(mFALSE);
+	}
+	
 	if(mm_strncmp((char *)ehdr, ELFMAG, SELFMAG) != 0 || ehdr->e_ident[EI_VERSION] != EV_CURRENT) {
 		// Reset signal handler.
 		sigaction(SIGSEGV, &oldaction, 0);
@@ -191,7 +182,7 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 		
 		munmap(ehdr, filesize);
 		
-		return mFALSE;
+		return(mFALSE);
 	}
 
 #ifdef __x86_64__
@@ -205,7 +196,7 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 		
 		munmap(ehdr, filesize);
 		
-		return mFALSE;
+		return(mFALSE);
 	}
 #else
 	// check if x86-shared-library
@@ -218,7 +209,7 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 		
 		munmap(ehdr, filesize);
 		
-		return mFALSE;
+		return(mFALSE);
 	}
 #endif
 
@@ -275,7 +266,7 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 		
 		munmap(ehdr, filesize);
 		
-		return mFALSE;
+		return(mFALSE);
 	}
 	
 	//Search symbols for exports
@@ -321,7 +312,7 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 				
 				munmap(ehdr, filesize);
 				
-				return mFALSE;
+				return(mFALSE);
 			}
 		}
 	}
@@ -336,7 +327,7 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 				
 		munmap(ehdr, filesize);
 		
-		return mTRUE;
+		return(mTRUE);
 	} else {
 		META_DEBUG(5, ("is_gamedll(%s): Library isn't GameDLL.", filename));
 	}
@@ -346,5 +337,5 @@ mBOOL DLLINTERNAL is_gamedll(const char *filename) {
 	
 	munmap(ehdr, filesize);
 	
-	return mFALSE;
+	return(mFALSE);
 }

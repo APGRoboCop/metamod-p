@@ -38,17 +38,17 @@
 #define TYPES_META_H
 
 #include "comp_dep.h"
-#include <stdint.h>
+
 
 // Our own boolean type, for stricter type matching.
-typedef enum mBOOL : bool {
-	mFALSE = false,
-	mTRUE = true,
+typedef enum mBOOL {
+	mFALSE = 0,
+	mTRUE,
 } mBOOL;
 
 // Like C's errno, for our various functions; describes causes of failure
 // or mFALSE returns.
-typedef enum : uint8_t {
+typedef enum {
 	ME_NOERROR = 0,
 	ME_FORMAT,			// invalid format
 	ME_COMMENT,			// ignored comment
