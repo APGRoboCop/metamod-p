@@ -106,7 +106,7 @@ mBOOL DLLINTERNAL install_gamedll(char *from, const char *to) {
 	if(cachefile) {
 		// An empty file would block later installs.
 		if(length_in <= 0) {
-			META_DEBUG(3, ("Installing gamedll from cache: File %s is empty in cache.", from) );
+			META_DEBUG(3, ("Installing gamedll from cache: File %s is empty in cache.", from) ); //-V111
 			FREE_FILE(cachefile);
 			return(mFALSE);
 		}
@@ -119,7 +119,7 @@ mBOOL DLLINTERNAL install_gamedll(char *from, const char *to) {
 			// Not ours to delete, but it can't be loaded and prevents install.
 			struct stat st;
 			if(stat(to, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 0)
-				META_WARNING("Can't install gamedll from cache, because file '%s' exists but is empty; please delete it", to);
+				META_WARNING("Can't install gamedll from cache, because file '%s' exists but is empty; please delete it", to); //-V111
 			return(mFALSE);
 		}
 		

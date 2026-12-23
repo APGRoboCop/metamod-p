@@ -199,7 +199,7 @@ int DLLINTERNAL metamod_startup(void) {
 	// Prepare for registered user messages from gamedll.
 	RegMsgs = new MRegMsgList();
 
-	if(!RegCmds || !RegCvars || !RegMsgs) {
+	if(!RegCmds || !RegCvars || !RegMsgs) { //-V668
 		META_ERROR("Failed to allocate registration lists; exiting...");
 		return(0);
 	}
@@ -254,7 +254,7 @@ int DLLINTERNAL metamod_startup(void) {
 				Config->plugins_file, mmfile);
 
 	Plugins = new MPluginList(mmfile);
-	if(!Plugins) {
+	if(!Plugins) { //-V668
 		META_ERROR("Failed to allocate plugin list; exiting...");
 		return(0);
 	}
